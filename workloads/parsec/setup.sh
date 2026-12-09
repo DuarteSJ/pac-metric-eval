@@ -33,7 +33,8 @@ fi
 #   tests (vips, ferret's gsl), dynamic exception specs are gone in C++17
 #   (bodytrack), ifstream != 0 needs C++98 (facesim). -fpermissive for C too:
 #   GCC 14+ made implicit declarations and the like errors.
-# - and its default -no-pie: x264's hand-written assembly isn't PIC.
+# - and its defaults -no-pie (x264's hand-written assembly isn't PIC) and
+#   -fcommon (dedup defines the same globals in several files).
 # - dedup's bundled OpenSSL builds with -DTERMIO, the old terminal API whose
 #   termio.h glibc no longer has; use TERMIOS (and keep ui_openssl.c and
 #   read_pwd.c from switching back to TERMIO on Linux), and skip installing
@@ -46,13 +47,14 @@ fi
 # Applied when .pac-patched is below PARSEC_PATCH_LEVEL, removing the build
 # trees and the installs of packages not yet set up, so nothing keeps old
 # flags.
-PARSEC_PATCH_LEVEL=3
+PARSEC_PATCH_LEVEL=4
 if [[ $(cat "$PARSEC_SRC/.pac-patched" 2> /dev/null) != "$PARSEC_PATCH_LEVEL" ]]; then
 	cfg="$PARSEC_SRC/config/gcc.bldconf"
 	sed -i -e 's|^export CFLAGS=" -O3|export CFLAGS=" -std=gnu89 -fpermissive -O3|' \
 		-e 's|^export CXXFLAGS="-O3|export CXXFLAGS="-std=gnu++98 -O3|' \
 		-e 's|^export LDFLAGS="-L|export LDFLAGS="-no-pie -L|' "$cfg"
-	grep -q 'std=gnu89' "$cfg" && grep -q 'std=gnu++98' "$cfg" && grep -q 'LDFLAGS="-no-pie' "$cfg"
+	grep -q -e '-fcommon' "$cfg" || sed -i 's|^export CFLAGS=" -std=gnu89 -fpermissive|& -fcommon|' "$cfg"
+	grep -q 'std=gnu89 -fpermissive -fcommon' "$cfg" && grep -q 'std=gnu++98' "$cfg" && grep -q 'LDFLAGS="-no-pie' "$cfg"
 
 	ssl="$PARSEC_SRC/pkgs/libs/ssl/src"
 	sed -i 's|^#if defined(linux) && !defined(TERMIO)$|#if 0 /* pac-metric-eval: glibc has no termio.h, keep TERMIOS */|' \
