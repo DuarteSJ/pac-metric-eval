@@ -36,7 +36,8 @@ fi
 # - and its default -no-pie: x264's hand-written assembly isn't PIC.
 # - dedup's bundled OpenSSL builds with -DTERMIO, the old terminal API whose
 #   termio.h glibc no longer has; use TERMIOS (and keep ui_openssl.c and
-#   read_pwd.c from switching back to TERMIO on Linux).
+#   read_pwd.c from switching back to TERMIO on Linux), and skip installing
+#   its man pages, which today's pod2man rejects.
 # - ferret uses HUGE, an SVID name glibc dropped; HUGE_VAL is the same value.
 # - raytrace's mesa builds GLw, which needs the libXt headers (not on
 #   traquina); raytrace doesn't use it.
@@ -45,7 +46,7 @@ fi
 # Applied when .pac-patched is below PARSEC_PATCH_LEVEL, removing the build
 # trees and the installs of packages not yet set up, so nothing keeps old
 # flags.
-PARSEC_PATCH_LEVEL=2
+PARSEC_PATCH_LEVEL=3
 if [[ $(cat "$PARSEC_SRC/.pac-patched" 2> /dev/null) != "$PARSEC_PATCH_LEVEL" ]]; then
 	cfg="$PARSEC_SRC/config/gcc.bldconf"
 	sed -i -e 's|^export CFLAGS=" -O3|export CFLAGS=" -std=gnu89 -fpermissive -O3|' \
@@ -60,6 +61,9 @@ if [[ $(cat "$PARSEC_SRC/.pac-patched" 2> /dev/null) != "$PARSEC_PATCH_LEVEL" ]]
 	# (PARSEC's copy names OpenSSL's Configure Configure.pl.)
 	sed -i 's/-DTERMIO\b/-DTERMIOS/g' "$ssl/Configure.pl"
 	if grep -qw -e '-DTERMIO' "$ssl/Configure.pl"; then exit 1; fi
+	# Its install_docs fails on today's pod2man; only the library is needed.
+	sed -i 's/^install: all install_docs install_sw$/install: all install_sw/' "$ssl/Makefile.org"
+	grep -q '^install: all install_sw$' "$ssl/Makefile.org"
 
 	{ grep -rlw --include='*.[ch]' HUGE "$PARSEC_SRC/pkgs/apps/ferret/src" || true; } | xargs -r sed -i 's/\bHUGE\b/HUGE_VAL/g'
 
