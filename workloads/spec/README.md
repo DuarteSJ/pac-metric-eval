@@ -19,8 +19,11 @@ Not built in the install (no `mytest` binary), skipped by `setup.sh`:
 628.pop2_s` (the Fortran/C++ ones that often fail with recent compilers;
 traquina also has no `gfortran`). So 36 of 43 for now.
 
-Unverified until run on traquina: that `runcpu --nobuild` accepts the
-existing binaries with the local config copy, and the `specinvoke -n` output
-format.
+`runcpu --nobuild` with `--output_root` failed on traquina (2026-11-17) for
+every benchmark: it looks for binaries under `out/`, and the config copy has
+none of their build hashes. `setup.sh` now copies the binaries into
+`out/benchspec/CPU/*/exe/` and sets `verify_binaries = no` in the config copy.
+Unverified until rerun: that runcpu then sets up the run directories, and the
+`specinvoke -n` output format.
 
 `out/`, `run/` and `pact-fig2.cfg` are not in git.

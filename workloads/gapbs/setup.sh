@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # GAPBS: clone + build into src/, and the graphs of GAPBS_GRAPHS into graphs/
 # with GAP's own recipes (src/benchmark/bench.mk). kron is generated, road
-# downloaded; the others (urand generated, twitter and web downloaded) only if
-# listed. All 5: ~200 GB, hours. fig3 uses kron.sg too.
+# converted from SuiteSparse's GAP-road (bench.mk's source is gone, see below);
+# the others (urand generated, twitter and web downloaded) only if listed.
+# All 5: ~200 GB, hours. fig3 uses kron.sg too.
 set -euo pipefail
 WORKLOADS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$WORKLOADS_DIR/common.sh"
@@ -36,9 +37,33 @@ sg_complete() {
 	[[ $(stat -Lc %s "$f") == $((17 + (1 + directed) * ((n + 1) * 8 + m * per))) ]]
 }
 
+# road: bench.mk downloads DIMACS's USA-road-d.USA.gr from uniroma1.it, which
+# answers 404 on every known URL (checked 2026-12-09). SuiteSparse has GAP's
+# own road graph (GAP/GAP-road, Matrix Market, which GAPBS reads), so the three
+# road graphs are converted from it here, with bench.mk's converter flags. They
+# are then complete, so the loop below marks them old and make never needs the
+# .gr file.
+if [[ " $GAPBS_GRAPHS " == *" road "* ]]; then
+	raw="$GAPBS_GRAPHS_DIR/raw"
+	mtx="$raw/GAP-road/GAP-road.mtx"
+	declare -A ROAD_FLAGS=([road.sg]="-f" [road.wsg]="-wf" [roadU.sg]="-sf")
+	for t in road.sg road.wsg roadU.sg; do
+		sg_complete "$GAPBS_GRAPHS_DIR/$t" && continue
+		if [[ ! -f $mtx ]]; then
+			mkdir -p "$raw"
+			download https://sparse.tamu.edu/MM/GAP/GAP-road.tar.gz "$raw/GAP-road.tar.gz"
+			rm -rf "$raw/GAP-road"
+			tar -xzf "$raw/GAP-road.tar.gz" -C "$raw"
+		fi
+		rm -f "$GAPBS_GRAPHS_DIR/$t"
+		# shellcheck disable=SC2086  # flags
+		numactl --interleave=0,1 "$GAPBS_SRC/converter" ${ROAD_FLAGS[$t]} "$mtx" -b "$GAPBS_GRAPHS_DIR/$t"
+	done
+fi
+
 # bench.mk's intermediates decompressed from the downloads, per graph. A killed
 # make can leave them half-written, so they are redone with the graph.
-declare -A UNPACKED=([twitter]="twitter_rv.net" [road]="USA-road-d.USA.gr" [web]="sk-2005")
+declare -A UNPACKED=([twitter]="twitter_rv.net" [web]="sk-2005")
 
 # Complete graphs are marked old (make -o): make would otherwise remake them
 # as older than the freshly built converter.

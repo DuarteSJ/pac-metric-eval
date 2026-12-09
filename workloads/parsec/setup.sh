@@ -9,11 +9,20 @@ WORKLOADS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$WORKLOADS_DIR/common.sh"
 source "$WORKLOADS_DIR/parsec/workload.sh"
 
+# parsec.cs.princeton.edu is gone (no DNS since ~Nov 2023). Its tarballs are
+# re-hosted as a GitHub release of cirosantilli/parsec-benchmark: the core
+# (sources) and the native inputs, split in 5 parts. Both unpack into
+# parsec-3.0/, which together is what parsec-3.0.tar.gz used to hold minus the
+# simulator inputs, which we don't use.
+PARSEC_MIRROR=https://github.com/cirosantilli/parsec-benchmark/releases/download/3.0
 if [[ ! -d $PARSEC_SRC ]]; then
-	tgz="$PARSEC_HOME/parsec-3.0.tar.gz"
-	download https://parsec.cs.princeton.edu/download/3.0/parsec-3.0.tar.gz "$tgz"
+	download "$PARSEC_MIRROR/parsec-3.0-core.tar.gz" "$PARSEC_HOME/parsec-3.0-core.tar.gz"
+	for i in 0 1 2 3 4; do
+		download "$PARSEC_MIRROR/parsec-3.0-input-native.tar.gz.$i" "$PARSEC_HOME/parsec-3.0-input-native.tar.gz.$i"
+	done
 	rm -rf "$PARSEC_HOME/parsec-3.0"
-	tar -xzf "$tgz" -C "$PARSEC_HOME"
+	tar -xzf "$PARSEC_HOME/parsec-3.0-core.tar.gz" -C "$PARSEC_HOME"
+	cat "$PARSEC_HOME"/parsec-3.0-input-native.tar.gz.[0-4] | tar -xz -C "$PARSEC_HOME"
 	mv "$PARSEC_HOME/parsec-3.0" "$PARSEC_SRC"
 fi
 

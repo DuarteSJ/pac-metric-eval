@@ -5,7 +5,7 @@ __pycache__/
 workloads/*/src/
 workloads/gapbs/graphs/
 workloads/parsec/run/
-workloads/parsec/parsec-3.0.tar.gz
+workloads/parsec/parsec-3.0*.tar.gz*
 workloads/parsec/build-*.log
 workloads/spec/out/
 workloads/spec/run/

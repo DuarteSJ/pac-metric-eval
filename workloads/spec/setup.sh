@@ -7,7 +7,12 @@
 #      one PACT's own script runs). runcpu writes build hashes into its
 #      config, so it must not be the shared one.
 #   2. runcpu --action setup --nobuild --output_root out/: run directories
-#      with the reference inputs, using the existing binaries.
+#      with the reference inputs, using the existing binaries. With
+#      --output_root, runcpu looks for them under out/benchspec/CPU/*/exe/, so
+#      they are copied there; and the config copy has none of their build
+#      hashes, so it sets verify_binaries = no (else every benchmark fails
+#      with "no checksums were found ... nobuild is on"). Fine for setting up
+#      run directories; nothing here is a reportable run.
 #   3. run/<benchmark>: a link to that run directory, with pact-run.sh in it:
 #      the reference command lines (specinvoke -n), run in that directory.
 # A benchmark is done once its pact-run.sh exists (written last, via .part);
@@ -22,7 +27,15 @@ source "$WORKLOADS_DIR/spec/workload.sh"
 OUT="$SPEC_HOME/out"
 CFG="$SPEC_HOME/pact-fig2.cfg"
 mkdir -p "$OUT" "$SPEC_RUN"
-[[ -f $CFG ]] || cp "$SPEC_DIR/config/Example-gcc-linux-x86.cfg" "$CFG"
+if [[ ! -f $CFG ]]; then
+	{
+		echo "# pac-metric-eval: reuse the install's binaries (see setup.sh)"
+		echo "verify_binaries = no"
+		cat "$SPEC_DIR/config/Example-gcc-linux-x86.cfg"
+	} > "$CFG.part"
+	mv "$CFG.part" "$CFG"
+fi
+grep -q '^verify_binaries = no' "$CFG" || sed -i '1i verify_binaries = no' "$CFG"
 
 benches=()
 for b in $(list_spec); do
@@ -36,6 +49,12 @@ for b in $(list_spec); do
 	fi
 done
 [[ ${#benches[@]} -gt 0 ]] || exit 0
+
+# The install's binaries where runcpu looks for them under --output_root.
+for b in "${benches[@]}"; do
+	mkdir -p "$OUT/benchspec/CPU/$b/exe"
+	cp -p "$SPEC_DIR/benchspec/CPU/$b/exe/"*"_base.$SPEC_LABEL-m64" "$OUT/benchspec/CPU/$b/exe/"
+done
 
 # shellcheck disable=SC1091
 (cd "$SPEC_DIR" && source shrc &&
