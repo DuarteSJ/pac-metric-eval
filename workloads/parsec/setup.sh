@@ -33,8 +33,8 @@ for p in $PARSEC_WORKLOADS; do
 		continue
 	fi
 	log="$PARSEC_HOME/build-$p.log"
-	# shellcheck disable=SC1091
 	# set +u: PARSEC's env.sh reads PARSECDIR before setting it.
+	# shellcheck disable=SC1091
 	if (set +u && cd "$PARSEC_SRC" && source env.sh && parsecmgmt -a build -p "$p" -c gcc) > "$log" 2>&1; then
 		echo "built $p"
 	else
