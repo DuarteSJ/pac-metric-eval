@@ -26,6 +26,30 @@ if [[ ! -d $PARSEC_SRC ]]; then
 	mv "$PARSEC_HOME/parsec-3.0" "$PARSEC_SRC"
 fi
 
+# PARSEC 3.0 was written for gcc 4.x; GCC 15 (traquina) defaults to C23 and
+# C++17 and fails 8 of 13 packages: bool/false are C23 keywords (raytrace's
+# cmake, x264's yasm), K&R definitions break configure tests (vips, ferret's
+# gsl), dynamic exception specs are gone in C++17 (bodytrack, swaptions' TBB),
+# and ifstream != 0 needs C++98 (facesim). So: gcc 4.x's default standards,
+# gnu89 and gnu++98, and -fpermissive for C too (GCC 14+: back to warnings for
+# implicit declarations and the like). dedup's bundled OpenSSL forces the old
+# termio API on Linux, whose termio.h glibc no longer has; disable that
+# override so it keeps its termios default. Done once (.pac-patched), with the
+# build trees of earlier builds removed so nothing keeps the old flags.
+if [[ ! -f $PARSEC_SRC/.pac-patched ]]; then
+	sed -i -e 's|^export CFLAGS=" -O3|export CFLAGS=" -std=gnu89 -fpermissive -O3|' \
+		-e 's|^export CXXFLAGS="-O3|export CXXFLAGS="-std=gnu++98 -O3|' "$PARSEC_SRC/config/gcc.bldconf"
+	grep -q 'std=gnu89' "$PARSEC_SRC/config/gcc.bldconf" && grep -q 'std=gnu++98' "$PARSEC_SRC/config/gcc.bldconf"
+	ssl=("$PARSEC_SRC/pkgs/libs/ssl/src/crypto/ui/ui_openssl.c" "$PARSEC_SRC/pkgs/libs/ssl/src/crypto/des/read_pwd.c")
+	sed -i 's|^#if defined(linux) && !defined(TERMIO)$|#if 0 /* pac-metric-eval: glibc has no termio.h, keep TERMIOS */|' "${ssl[@]}"
+	[[ $(grep -l 'pac-metric-eval: glibc has no termio.h' "${ssl[@]}" | wc -l) == 2 ]]
+	rm -rf "$PARSEC_SRC"/pkgs/*/*/obj
+	for p in $PARSEC_WORKLOADS; do
+		[[ -f $PARSEC_RUN/$p/.setup-done ]] || rm -rf "$PARSEC_SRC"/pkgs/*/"$p"/inst
+	done
+	touch "$PARSEC_SRC/.pac-patched"
+fi
+
 for p in $PARSEC_WORKLOADS; do
 	rd="$PARSEC_RUN/$p"
 	if [[ -f $rd/.setup-done ]]; then
