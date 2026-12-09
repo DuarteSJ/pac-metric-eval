@@ -42,6 +42,8 @@ for b in $(list_spec); do
 	if ! ls "$SPEC_DIR/benchspec/CPU/$b/exe/"*"_base.$SPEC_LABEL-m64" > /dev/null 2>&1; then
 		echo "skip $b: no $SPEC_LABEL binary in $SPEC_DIR"
 	elif [[ -f $SPEC_RUN/$b/pact-run.sh ]]; then
+		# Scripts written before the status line was filtered out.
+		sed -i '/^specinvoke exit:/d' "$SPEC_RUN/$b/pact-run.sh"
 		echo "have $b"
 	else
 		rm -rf "${OUT:?}/benchspec/CPU/$b"
@@ -76,7 +78,8 @@ for b in "${benches[@]}"; do
 		echo "# $b reference run (specinvoke -n), from its run directory"
 		echo "set -e"
 		echo "cd \"\$(dirname \"\${BASH_SOURCE[0]}\")\""
-		(cd "$SPEC_DIR" && source shrc > /dev/null && cd "$src" && specinvoke -n) | grep -v '^#'
+		# specinvoke -n ends with a "specinvoke exit: rc=0" status line, not a command.
+		(cd "$SPEC_DIR" && source shrc > /dev/null && cd "$src" && specinvoke -n) | grep -v -e '^#' -e '^specinvoke exit:'
 	} > "$src/pact-run.sh.part"
 	mv "$src/pact-run.sh.part" "$src/pact-run.sh"
 	echo "set up $b"
