@@ -26,28 +26,71 @@ if [[ ! -d $PARSEC_SRC ]]; then
 	mv "$PARSEC_HOME/parsec-3.0" "$PARSEC_SRC"
 fi
 
-# PARSEC 3.0 was written for gcc 4.x; GCC 15 (traquina) defaults to C23 and
-# C++17 and fails 8 of 13 packages: bool/false are C23 keywords (raytrace's
-# cmake, x264's yasm), K&R definitions break configure tests (vips, ferret's
-# gsl), dynamic exception specs are gone in C++17 (bodytrack, swaptions' TBB),
-# and ifstream != 0 needs C++98 (facesim). So: gcc 4.x's default standards,
-# gnu89 and gnu++98, and -fpermissive for C too (GCC 14+: back to warnings for
-# implicit declarations and the like). dedup's bundled OpenSSL forces the old
-# termio API on Linux, whose termio.h glibc no longer has; disable that
-# override so it keeps its termios default. Done once (.pac-patched), with the
-# build trees of earlier builds removed so nothing keeps the old flags.
-if [[ ! -f $PARSEC_SRC/.pac-patched ]]; then
+# PARSEC 3.0 was written for gcc 4.x and glibc of its time; GCC 15 and glibc
+# 2.43 (traquina) fail 11 of 13 packages. The patches, all idempotent:
+# - gcc 4.x's default standards, gnu89 and gnu++98: bool/false are C23
+#   keywords (raytrace's cmake, x264's yasm), K&R definitions break configure
+#   tests (vips, ferret's gsl), dynamic exception specs are gone in C++17
+#   (bodytrack), ifstream != 0 needs C++98 (facesim). -fpermissive for C too:
+#   GCC 14+ made implicit declarations and the like errors.
+# - and its default -no-pie: x264's hand-written assembly isn't PIC.
+# - dedup's bundled OpenSSL builds with -DTERMIO, the old terminal API whose
+#   termio.h glibc no longer has; use TERMIOS (and keep ui_openssl.c and
+#   read_pwd.c from switching back to TERMIO on Linux).
+# - ferret uses HUGE, an SVID name glibc dropped; HUGE_VAL is the same value.
+# - raytrace's mesa builds GLw, which needs the libXt headers (not on
+#   traquina); raytrace doesn't use it.
+# - swaptions' gcc config is its TBB version, which the global gcc config
+#   gives no TBB include path; build its pthreads version (same native.runconf).
+# Applied when .pac-patched is below PARSEC_PATCH_LEVEL, removing the build
+# trees and the installs of packages not yet set up, so nothing keeps old
+# flags.
+PARSEC_PATCH_LEVEL=2
+if [[ $(cat "$PARSEC_SRC/.pac-patched" 2> /dev/null) != "$PARSEC_PATCH_LEVEL" ]]; then
+	cfg="$PARSEC_SRC/config/gcc.bldconf"
 	sed -i -e 's|^export CFLAGS=" -O3|export CFLAGS=" -std=gnu89 -fpermissive -O3|' \
-		-e 's|^export CXXFLAGS="-O3|export CXXFLAGS="-std=gnu++98 -O3|' "$PARSEC_SRC/config/gcc.bldconf"
-	grep -q 'std=gnu89' "$PARSEC_SRC/config/gcc.bldconf" && grep -q 'std=gnu++98' "$PARSEC_SRC/config/gcc.bldconf"
-	ssl=("$PARSEC_SRC/pkgs/libs/ssl/src/crypto/ui/ui_openssl.c" "$PARSEC_SRC/pkgs/libs/ssl/src/crypto/des/read_pwd.c")
-	sed -i 's|^#if defined(linux) && !defined(TERMIO)$|#if 0 /* pac-metric-eval: glibc has no termio.h, keep TERMIOS */|' "${ssl[@]}"
-	[[ $(grep -l 'pac-metric-eval: glibc has no termio.h' "${ssl[@]}" | wc -l) == 2 ]]
-	rm -rf "$PARSEC_SRC"/pkgs/*/*/obj
+		-e 's|^export CXXFLAGS="-O3|export CXXFLAGS="-std=gnu++98 -O3|' \
+		-e 's|^export LDFLAGS="-L|export LDFLAGS="-no-pie -L|' "$cfg"
+	grep -q 'std=gnu89' "$cfg" && grep -q 'std=gnu++98' "$cfg" && grep -q 'LDFLAGS="-no-pie' "$cfg"
+
+	ssl="$PARSEC_SRC/pkgs/libs/ssl/src"
+	sed -i 's|^#if defined(linux) && !defined(TERMIO)$|#if 0 /* pac-metric-eval: glibc has no termio.h, keep TERMIOS */|' \
+		"$ssl/crypto/ui/ui_openssl.c" "$ssl/crypto/des/read_pwd.c"
+	[[ $(grep -l 'pac-metric-eval: glibc has no termio.h' "$ssl/crypto/ui/ui_openssl.c" "$ssl/crypto/des/read_pwd.c" | wc -l) == 2 ]]
+	grep -rlw -e '-DTERMIO' "$ssl" --include=Configure --include='Makefile*' | xargs -r sed -i 's/-DTERMIO\b/-DTERMIOS/g'
+	if grep -qw -e '-DTERMIO' "$ssl/Configure"; then exit 1; fi
+
+	grep -rlw --include='*.[ch]' HUGE "$PARSEC_SRC/pkgs/apps/ferret/src" | xargs -r sed -i 's/\bHUGE\b/HUGE_VAL/g'
+
+	mesa="$PARSEC_SRC/pkgs/libs/mesa/parsec/gcc.bldconf"
+	grep -q -e '--disable-glw' "$mesa" || sed -i 's|--enable-glut|--enable-glut --disable-glw|' "$mesa"
+	grep -q -e '--disable-glw' "$mesa"
+
+	sw="$PARSEC_SRC/pkgs/apps/swaptions/parsec/gcc.bldconf"
+	sed -i 's|/gcc-tbb\.bldconf|/gcc-pthreads.bldconf|' "$sw"
+	grep -q 'gcc-pthreads.bldconf' "$sw"
+
+	rm -rf "$PARSEC_SRC"/pkgs/*/*/obj "$PARSEC_SRC"/pkgs/libs/{ssl,mesa}/inst
 	for p in $PARSEC_WORKLOADS; do
 		[[ -f $PARSEC_RUN/$p/.setup-done ]] || rm -rf "$PARSEC_SRC"/pkgs/*/"$p"/inst
 	done
-	touch "$PARSEC_SRC/.pac-patched"
+	echo "$PARSEC_PATCH_LEVEL" > "$PARSEC_SRC/.pac-patched"
+fi
+
+# vips' configure requires gettext's msgfmt. If it isn't installed, unpack it
+# from the distribution's package into PARSEC_HOME (no root needed).
+GETTEXT="$PARSEC_HOME/gettext"
+if ! command -v msgfmt > /dev/null && [[ ! -x $GETTEXT/usr/bin/msgfmt ]]; then
+	tmp=$(mktemp -d)
+	(cd "$tmp" && apt-get download gettext)
+	rm -rf "$GETTEXT"
+	dpkg-deb -x "$tmp"/gettext_*.deb "$GETTEXT"
+	rm -rf "$tmp"
+fi
+if [[ -x $GETTEXT/usr/bin/msgfmt ]]; then
+	export PATH="$GETTEXT/usr/bin:$PATH"
+	export LD_LIBRARY_PATH="$GETTEXT/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+	msgfmt --version > /dev/null
 fi
 
 for p in $PARSEC_WORKLOADS; do
