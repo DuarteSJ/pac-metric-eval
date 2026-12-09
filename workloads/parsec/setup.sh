@@ -41,13 +41,14 @@ fi
 #   its man pages, which today's pod2man rejects.
 # - ferret uses HUGE, an SVID name glibc dropped; HUGE_VAL is the same value.
 # - raytrace's mesa builds GLw, which needs the libXt headers (not on
-#   traquina); raytrace doesn't use it.
+#   traquina); raytrace doesn't use it. RTTL's test_rtvec unit test, built
+#   with raytrace, defines a pow() that clashes with today's <cmath>: skip it.
 # - swaptions' gcc config is its TBB version, which the global gcc config
 #   gives no TBB include path; build its pthreads version (same native.runconf).
 # Applied when .pac-patched is below PARSEC_PATCH_LEVEL, removing the build
 # trees and the installs of packages not yet set up, so nothing keeps old
 # flags.
-PARSEC_PATCH_LEVEL=4
+PARSEC_PATCH_LEVEL=5
 if [[ $(cat "$PARSEC_SRC/.pac-patched" 2> /dev/null) != "$PARSEC_PATCH_LEVEL" ]]; then
 	cfg="$PARSEC_SRC/config/gcc.bldconf"
 	sed -i -e 's|^export CFLAGS=" -O3|export CFLAGS=" -std=gnu89 -fpermissive -O3|' \
@@ -72,6 +73,10 @@ if [[ $(cat "$PARSEC_SRC/.pac-patched" 2> /dev/null) != "$PARSEC_PATCH_LEVEL" ]]
 	mesa="$PARSEC_SRC/pkgs/libs/mesa/parsec/gcc.bldconf"
 	grep -q -e '--disable-glw' "$mesa" || sed -i 's|--enable-glut|--enable-glut --disable-glw|' "$mesa"
 	grep -q -e '--disable-glw' "$mesa"
+
+	rttl="$PARSEC_SRC/pkgs/apps/raytrace/src/RTTL/CMakeLists.txt"
+	sed -i 's|^ADD_EXECUTABLE(test_rtvec |#&|' "$rttl"
+	grep -q '^#ADD_EXECUTABLE(test_rtvec ' "$rttl"
 
 	sw="$PARSEC_SRC/pkgs/apps/swaptions/parsec/gcc.bldconf"
 	sed -i 's|/gcc-tbb\.bldconf|/gcc-pthreads.bldconf|' "$sw"
