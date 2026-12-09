@@ -6,6 +6,7 @@
 #   ./collect.sh gapbs spec            # some folders ...
 #   ./collect.sh bc-kron 505.mcf_r     # ... or workload names
 #   DRY=1 ./collect.sh all             # print the commands only
+#   ./collect.sh check                 # pre-flight: counters on every tier
 #
 # Knobs (env):
 #   TIERS    index:label:node, in PACT's order (1:dram:0 2:numa:1 3:cxl:2)
@@ -31,15 +32,70 @@ DRY="${DRY:-0}"
 # data has (= outstanding / requests, in cycles), and the L3-miss MLP pair and
 # cycles, for testing other MLP estimates on the same runs. Each T1/T2 pair is a
 # group so both are counted over the same time slices.
+#
+# LLC misses: PACT's MEM_LOAD_RETIRED.L3_MISS does not count loads served by
+# CXL on Emerald Rapids (0.36M of ~115M in a random-access loop on node 2;
+# local and remote DRAM count fully). PACT's slow tier was a remote socket, so
+# they never hit this. The model's miss count is therefore
+# OFFCORE_REQUESTS.L3_MISS_DEMAND_DATA_RD, which counts all three tiers;
+# MEM_LOAD_RETIRED.L3_MISS stays recorded as a separate column.
 EVENTS=(
 	-e cycle_activity.stalls_l3_miss
 	-e mem_load_retired.l3_miss
 	-e '{offcore_requests_outstanding.demand_data_rd,offcore_requests_outstanding.cycles_with_demand_data_rd,offcore_requests.demand_data_rd}'
-	-e '{offcore_requests_outstanding.l3_miss_demand_data_rd,offcore_requests_outstanding.cycles_with_l3_miss_demand_data_rd}'
+	-e '{offcore_requests_outstanding.l3_miss_demand_data_rd,offcore_requests_outstanding.cycles_with_l3_miss_demand_data_rd,offcore_requests.l3_miss_demand_data_rd}'
 	-e cycles -e instructions
 )
 
-[[ $# -gt 0 ]] || { sed -n '2,13p' "$0"; exit 1; }
+# Pre-flight (./collect.sh check): a single-threaded pointer chase (512 MiB,
+# far past the LLC) on every tier under the same perf command as the real runs.
+# aggregate.py --check then fails if any event is unsupported or multiplexed,
+# or if stalls_l3_miss does not grow with the slow tier's extra cycles, and
+# warns if the miss counters disagree across tiers.
+preflight() {
+	local dir t idx label node
+	dir=$(mktemp -d)
+	# shellcheck disable=SC2064  # expand dir now
+	trap "rm -rf '$dir'" EXIT
+	cat > "$dir/chase.c" << 'EOF'
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+int main(void)
+{
+	size_t n = (512UL << 20) / 8, i;
+	uint64_t *a = malloc(n * 8), x = 88172645463325252ULL, p = 0;
+	if (!a)
+		return 1;
+	for (i = 0; i < n; i++)
+		a[i] = i;
+	for (i = n - 1; i > 0; i--) { /* Sattolo: one cycle through all of a */
+		x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+		size_t j = x % i;
+		uint64_t t = a[i];
+		a[i] = a[j], a[j] = t;
+	}
+	for (i = 0; i < 30000000; i++)
+		p = a[p];
+	printf("%lu\n", (unsigned long)p);
+	return 0;
+}
+EOF
+	gcc -O2 -o "$dir/chase" "$dir/chase.c"
+	for t in $TIERS; do
+		IFS=: read -r idx label node <<< "$t"
+		echo "== check: pointer chase on $label (node $node)"
+		sudo LC_ALL=C perf stat '-x,' -o "$dir/${idx}_$label.csv" "${EVENTS[@]}" -- \
+			sudo -u "$USER" numactl --physcpubind="${CPUS%%[-,]*}" --membind="$node" "$dir/chase" > /dev/null
+	done
+	python3 "$HERE/aggregate.py" --check "$dir"
+}
+
+[[ $# -gt 0 ]] || { sed -n '2,16p' "$0"; exit 1; }
+if [[ $1 == check ]]; then
+	preflight
+	exit
+fi
 names=()
 for a in "$@"; do
 	if group=$(workload_group "$a" 2>/dev/null); then
