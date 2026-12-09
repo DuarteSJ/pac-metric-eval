@@ -57,10 +57,11 @@ if [[ $(cat "$PARSEC_SRC/.pac-patched" 2> /dev/null) != "$PARSEC_PATCH_LEVEL" ]]
 	sed -i 's|^#if defined(linux) && !defined(TERMIO)$|#if 0 /* pac-metric-eval: glibc has no termio.h, keep TERMIOS */|' \
 		"$ssl/crypto/ui/ui_openssl.c" "$ssl/crypto/des/read_pwd.c"
 	[[ $(grep -l 'pac-metric-eval: glibc has no termio.h' "$ssl/crypto/ui/ui_openssl.c" "$ssl/crypto/des/read_pwd.c" | wc -l) == 2 ]]
-	grep -rlw -e '-DTERMIO' "$ssl" --include=Configure --include='Makefile*' | xargs -r sed -i 's/-DTERMIO\b/-DTERMIOS/g'
-	if grep -qw -e '-DTERMIO' "$ssl/Configure"; then exit 1; fi
+	# (PARSEC's copy names OpenSSL's Configure Configure.pl.)
+	sed -i 's/-DTERMIO\b/-DTERMIOS/g' "$ssl/Configure.pl"
+	if grep -qw -e '-DTERMIO' "$ssl/Configure.pl"; then exit 1; fi
 
-	grep -rlw --include='*.[ch]' HUGE "$PARSEC_SRC/pkgs/apps/ferret/src" | xargs -r sed -i 's/\bHUGE\b/HUGE_VAL/g'
+	{ grep -rlw --include='*.[ch]' HUGE "$PARSEC_SRC/pkgs/apps/ferret/src" || true; } | xargs -r sed -i 's/\bHUGE\b/HUGE_VAL/g'
 
 	mesa="$PARSEC_SRC/pkgs/libs/mesa/parsec/gcc.bldconf"
 	grep -q -e '--disable-glw' "$mesa" || sed -i 's|--enable-glut|--enable-glut --disable-glw|' "$mesa"
