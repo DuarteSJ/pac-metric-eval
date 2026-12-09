@@ -10,6 +10,8 @@
 #      with the reference inputs, using the existing binaries.
 #   3. run/<benchmark>: a link to that run directory, with pact-run.sh in it:
 #      the reference command lines (specinvoke -n), run in that directory.
+# A benchmark is done once its pact-run.sh exists (written last, via .part);
+# one without it is set up again from a fresh run directory.
 # Benchmarks without a "$SPEC_LABEL" binary are skipped (7 were never built in
 # the install: see README.md).
 set -euo pipefail
@@ -24,12 +26,16 @@ mkdir -p "$OUT" "$SPEC_RUN"
 
 benches=()
 for b in $(list_spec); do
-	if ls "$SPEC_DIR/benchspec/CPU/$b/exe/"*"_base.$SPEC_LABEL-m64" > /dev/null 2>&1; then
-		benches+=("$b")
-	else
+	if ! ls "$SPEC_DIR/benchspec/CPU/$b/exe/"*"_base.$SPEC_LABEL-m64" > /dev/null 2>&1; then
 		echo "skip $b: no $SPEC_LABEL binary in $SPEC_DIR"
+	elif [[ -f $SPEC_RUN/$b/pact-run.sh ]]; then
+		echo "have $b"
+	else
+		rm -rf "${OUT:?}/benchspec/CPU/$b"
+		benches+=("$b")
 	fi
 done
+[[ ${#benches[@]} -gt 0 ]] || exit 0
 
 # shellcheck disable=SC1091
 (cd "$SPEC_DIR" && source shrc &&
@@ -52,6 +58,7 @@ for b in "${benches[@]}"; do
 		echo "set -e"
 		echo "cd \"\$(dirname \"\${BASH_SOURCE[0]}\")\""
 		(cd "$SPEC_DIR" && source shrc > /dev/null && cd "$src" && specinvoke -n) | grep -v '^#'
-	} > "$src/pact-run.sh"
+	} > "$src/pact-run.sh.part"
+	mv "$src/pact-run.sh.part" "$src/pact-run.sh"
 	echo "set up $b"
 done

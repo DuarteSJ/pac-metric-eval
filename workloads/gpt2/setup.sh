@@ -6,7 +6,11 @@ WORKLOADS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$WORKLOADS_DIR/common.sh"
 source "$WORKLOADS_DIR/gpt2/workload.sh"
 
-[[ -d $GPT2_VENV ]] || python3 -m venv "$GPT2_VENV"
+# A venv cut off while being made has no pip: make it again.
+if [[ ! -x $GPT2_VENV/bin/pip ]]; then
+	rm -rf "$GPT2_VENV"
+	python3 -m venv "$GPT2_VENV"
+fi
 "$GPT2_VENV/bin/pip" install -q torch --index-url https://download.pytorch.org/whl/cpu
 "$GPT2_VENV/bin/pip" install -q transformers
 HF_HOME="$GPT2_HF" "$GPT2_VENV/bin/python" -c "

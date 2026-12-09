@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Set up workloads on traquina: runs workloads/<name>/setup.sh for each name
+# Set up workloads: runs workloads/<name>/setup.sh for each name
 # given, or for every folder with "all". Each folder's README.md says what its
 # setup downloads and builds.
 #
 #   ./setup.sh gapbs spec      # some folders
 #   ./setup.sh all             # every folder; a failing one does not stop the rest
+#
+# Safe to rerun, also after a kill: finished steps are skipped, half-done
+# downloads, unpacks and graphs are redone.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

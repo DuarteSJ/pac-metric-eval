@@ -12,18 +12,37 @@ THREADS="${THREADS:-8}"
 DEMETER_REPO="${DEMETER_REPO:-https://github.com/DuarteSJ/demeter-criticality.git}"
 DEMETER_REF="${DEMETER_REF:-70fb90a4602377a13036755990453fcfdeb79590}"
 
+# Interrupt safety: a fetched or unpacked thing is built under <name>.part
+# and renamed to <name> only once complete, so a killed setup.sh redoes it on
+# the next run instead of keeping half of it. Builds are left to make.
+
+# download URL FILE: FILE (resumes FILE.part if a previous try was cut off).
+download() {
+	local url=$1 file=$2
+	[[ -f $file ]] && return 0
+	wget -c -O "$file.part" "$url" && mv "$file.part" "$file"
+}
+
+# fetch_tar URL DIR: a .tar.gz unpacked into DIR, its top directory stripped.
+fetch_tar() {
+	local url=$1 dir=$2
+	[[ -d $dir ]] && return 0
+	rm -rf "$dir.part"
+	mkdir -p "$dir.part"
+	wget -qO- "$url" | tar -xz -C "$dir.part" --strip-components=1 && mv "$dir.part" "$dir"
+}
+
 # fetch_demeter_workload NAME DEST: copy workload/NAME of the Demeter fork at
 # DEMETER_REF into DEST (a sparse, shallow fetch of just that directory).
 fetch_demeter_workload() {
-	local name=$1 dest=$2 tmp
+	local name=$1 dest=$2 tmp=$2.part
 	[[ -d $dest ]] && return 0
-	tmp=$(mktemp -d)
-	git -C "$tmp" init -q
+	rm -rf "$tmp"
+	git init -q "$tmp"
 	git -C "$tmp" remote add origin "$DEMETER_REPO"
 	git -C "$tmp" sparse-checkout set "workload/$name"
 	git -C "$tmp" fetch -q --depth 1 --filter=blob:none origin "$DEMETER_REF"
-	git -C "$tmp" checkout -q FETCH_HEAD
-	mv "$tmp/workload/$name" "$dest"
-	rm -rf "$tmp"
+	git -C "$tmp" checkout -q FETCH_HEAD &&
+		mv "$tmp/workload/$name" "$dest" && rm -rf "$tmp"
 	echo "fetched workload/$name at ${DEMETER_REF:0:7} -> $dest"
 }
