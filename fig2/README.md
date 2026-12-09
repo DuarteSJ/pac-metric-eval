@@ -53,8 +53,7 @@ loaded into the page cache on the tier's node first (`vmtouch`, as PACT).
 
 ## Counters
 
-PACT's four, plus four for the latency columns and for other MLP estimates
-(T1/T2 pairs are perf groups, so both see the same time slices):
+PACT's four, plus the counters for the latency columns and other MLP estimates:
 
 | column | events |
 |---|---|
@@ -62,20 +61,38 @@ PACT's four, plus four for the latency columns and for other MLP estimates
 | `l3_miss` | `OFFCORE_REQUESTS.L3_MISS_DEMAND_DATA_RD` (PACT: `MEM_LOAD_RETIRED.L3_MISS`, see below) |
 | `demand_l2_mlp` | `OFFCORE_REQUESTS_OUTSTANDING.DEMAND_DATA_RD / .CYCLES_WITH_DEMAND_DATA_RD` |
 | `offcore_load_latency` | `OFFCORE_REQUESTS_OUTSTANDING.DEMAND_DATA_RD / OFFCORE_REQUESTS.DEMAND_DATA_RD` (cycles) |
-| `mem_load_l3_miss` | `MEM_LOAD_RETIRED.L3_MISS` (PACT's miss event, for comparison) |
-| `l3m_mlp` | `OFFCORE_REQUESTS_OUTSTANDING.L3_MISS_DEMAND_DATA_RD / .CYCLES_WITH_L3_MISS_DEMAND_DATA_RD` |
+| `l3m_mlp` | `OFFCORE_REQUESTS_OUTSTANDING.L3_MISS_DEMAND_DATA_RD` / the same with cmask=1 (no named event on EMR) |
 | `window_mlp` | `OFFCORE_REQUESTS_OUTSTANDING.L3_MISS_DEMAND_DATA_RD / cycles` |
 | `l3m_latency` | `OFFCORE_REQUESTS_OUTSTANDING.L3_MISS_DEMAND_DATA_RD / OFFCORE_REQUESTS.L3_MISS_DEMAND_DATA_RD` (cycles) |
+
+The L3-miss occupancy counts only from when the core knows a request missed
+L3, not from the L2 miss, so `l3m_mlp` and `l3m_latency` read lower than the
+demand-read pair.
 
 **Why not PACT's miss event.** On Emerald Rapids, `MEM_LOAD_RETIRED.L3_MISS`
 does not count loads served by CXL. A random-access loop on node 2 retired
 ~115M loads that missed the LLC: `OFFCORE_REQUESTS.L3_MISS_DEMAND_DATA_RD`
-counted 114M, and `MEM_LOAD_RETIRED.L3_MISS` counted 0.36M. No
-`MEM_LOAD_L3_MISS_RETIRED.*` data-source bucket counted them either. On
-local and remote DRAM, both events agree. PACT's slow tier was a remote
-socket, so their numbers are not affected. Here, tier 3's x-axis would be
-close to zero, so the model uses the offcore count, and `mem_load_l3_miss`
-records PACT's event for comparison.
+counted 114M, and `MEM_LOAD_RETIRED.L3_MISS` counted 0.36M (1% in the
+pre-flight chase). No `MEM_LOAD_L3_MISS_RETIRED.*` data-source bucket counted
+them either. On local and remote DRAM, both events agree. PACT's slow tier
+was a remote socket, so their numbers are not affected. Here, tier 3's x-axis
+would be close to zero, so the model uses the offcore count.
+
+**PMU constraints (found with `collect.sh check` on traquina, 2026-12-09):**
+- `MEM_LOAD_RETIRED.L3_MISS` is not recorded at all. When it is scheduled
+  together with `STALLS_L3_MISS` and the `OFFCORE_REQUESTS_OUTSTANDING`
+  events, `STALLS_L3_MISS` reads 0 at 100% running, with no error.
+- The demand-read pair and the L3-miss pair cannot count at the same time.
+  They are two perf groups (A: L3-miss count, occupancy and busy cycles; B:
+  the demand-read three), and perf alternates them (~33% of the run each).
+- Every ratio is taken inside one group, so its two counters cover the same
+  time slices. `STALLS_L3_MISS` and `cycles` are in both groups:
+  `aggregate.py` uses the running-time-weighted mean, and flags a file whose
+  two stall counts disagree or read ~0. `min_running_pct` is ~33 by design.
+- `aggregate.py` only flags an event counted for less than 20% of the run.
+- Pre-flight result: `stalls_l3_miss` grows by 1.02x the extra cycles on
+  remote DRAM and on CXL (it counts CXL stalls); the offcore miss count is
+  within 2% across tiers; L3-miss latency 215 / 640 / 900 cycles.
 
 ## Run (on traquina)
 
@@ -89,13 +106,13 @@ python3 fig2.py results/<date>/models.csv
 
 `collect.sh check` runs a single-threaded pointer chase (512 MiB) on every
 tier under the same perf command as the real runs. It fails if:
-- an event is not counted, or is multiplexed (too many events for the PMU);
+- an event is not counted, or is counted for under 20% of the run;
+- `stalls_l3_miss` reads ~0 in a group, or its two groups disagree;
 - `stalls_l3_miss` does not grow with a slower tier's extra cycles (it
   should account for ~1x of them: the chase is all L3-miss stalls).
 
 It warns if the offcore miss count differs across tiers for the same program,
-and reports how much of it `MEM_LOAD_RETIRED.L3_MISS` sees on each tier
-(expected near 0 on CXL).
+and prints, per tier, stalls, misses, L3-miss latency and both MLPs.
 
 `collect.sh` takes folders or workload names (`./collect.sh gapbs 505.mcf_r`),
 skips runs it already has (resume after an interruption), and records failed
@@ -107,12 +124,9 @@ and reports runs whose counters perf multiplexed.
 - Tested locally: `fig2.py` on PACT's data, `aggregate.py` (and `--check`,
   passing and failing cases) on synthetic perf output, `DRY=1 collect.sh all`
   (252 runs), shellcheck, and the pre-flight chase program.
-- Not yet run on traquina. Unverified there:
-  - that the 8 general-purpose events fit without multiplexing;
-  - that `stalls_l3_miss` counts CXL stalls;
-  - each folder's setup (see the "Unverified" notes in the folder READMEs).
-
-  `./collect.sh check` covers the first two.
+- `./collect.sh check` passes on traquina (2026-12-09, see PMU constraints
+  above). Still unverified there: each folder's setup (see the "Unverified"
+  notes in the folder READMEs).
 - Order on traquina: `./collect.sh check`, then `./collect.sh bc-kron`
   (3 runs, minutes), then one workload per folder, then `all`.
 - Not covered: per-tier (TOR) MLP, an all-DRAM baseline for slow-tier stalls

@@ -27,24 +27,33 @@ TAG="${TAG:-$(date +%Y%m%d)}"
 OUT="$HERE/results/$TAG"
 DRY="${DRY:-0}"
 
-# PACT's four counters (pact-modeling/run-models.sh) plus OFFCORE_REQUESTS
-# .DEMAND_DATA_RD, which gives the offcore_load_latency column the reference
-# data has (= outstanding / requests, in cycles), and the L3-miss MLP pair and
-# cycles, for testing other MLP estimates on the same runs. Each T1/T2 pair is a
-# group so both are counted over the same time slices.
+# Counters: PACT's (pact-modeling/run-models.sh: stalls, misses, the demand-read
+# MLP pair) plus OFFCORE_REQUESTS.DEMAND_DATA_RD for the offcore_load_latency
+# column, and the L3-miss count, occupancy and busy cycles for other MLP
+# estimates. Constraints on Emerald Rapids, all checked on traquina with
+# `./collect.sh check`'s pointer chase (2026-12-09):
 #
-# LLC misses: PACT's MEM_LOAD_RETIRED.L3_MISS does not count loads served by
-# CXL on Emerald Rapids (0.36M of ~115M in a random-access loop on node 2;
-# local and remote DRAM count fully). PACT's slow tier was a remote socket, so
-# they never hit this. The model's miss count is therefore
-# OFFCORE_REQUESTS.L3_MISS_DEMAND_DATA_RD, which counts all three tiers;
-# MEM_LOAD_RETIRED.L3_MISS stays recorded as a separate column.
+# - LLC misses: PACT's MEM_LOAD_RETIRED.L3_MISS does not count loads served by
+#   CXL (1% of the offcore count on node 2; local and remote DRAM agree). PACT's
+#   slow tier was a remote socket, so they never hit this. The miss count is
+#   OFFCORE_REQUESTS.L3_MISS_DEMAND_DATA_RD instead.
+# - MEM_LOAD_RETIRED.L3_MISS is also left out entirely: scheduled together with
+#   CYCLE_ACTIVITY.STALLS_L3_MISS and the 0x20 events, it makes stalls_l3_miss
+#   read 0 at 100% running, with no error.
+# - The demand-read pair and the L3-miss pair (two 0x20 events each) cannot
+#   count at the same time: perf alternates them. So they are two groups, A and
+#   B, each with stalls_l3_miss and cycles, and perf alternates the groups:
+#   every ratio inside a group is over the same time slices, and stalls and
+#   cycles are counted in both (aggregate.py merges them and checks they agree).
+# - There is no named "cycles with an L3-miss demand read" event: it is
+#   OFFCORE_REQUESTS_OUTSTANDING.L3_MISS_DEMAND_DATA_RD (0x20/0x10) with
+#   cmask=1, as .CYCLES_WITH_DEMAND_DATA_RD is 0x20/0x01 cmask=1. That
+#   occupancy counts only from when the core knows the request missed L3, so
+#   l3m_mlp and l3m_latency read lower than the demand-read pair.
 EVENTS=(
-	-e cycle_activity.stalls_l3_miss
-	-e mem_load_retired.l3_miss
-	-e '{offcore_requests_outstanding.demand_data_rd,offcore_requests_outstanding.cycles_with_demand_data_rd,offcore_requests.demand_data_rd}'
-	-e '{offcore_requests_outstanding.l3_miss_demand_data_rd,offcore_requests_outstanding.cycles_with_l3_miss_demand_data_rd,offcore_requests.l3_miss_demand_data_rd}'
-	-e cycles -e instructions
+	-e '{cycle_activity.stalls_l3_miss,cycles,offcore_requests.l3_miss_demand_data_rd,offcore_requests_outstanding.l3_miss_demand_data_rd,cpu/event=0x20,umask=0x10,cmask=1,name=l3m_cycles_with_demand_data_rd/}'
+	-e '{cycle_activity.stalls_l3_miss,cycles,offcore_requests_outstanding.demand_data_rd,offcore_requests_outstanding.cycles_with_demand_data_rd,offcore_requests.demand_data_rd}'
+	-e instructions
 )
 
 # Pre-flight (./collect.sh check): a single-threaded pointer chase (512 MiB,
