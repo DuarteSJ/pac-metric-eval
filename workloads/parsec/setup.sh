@@ -50,8 +50,9 @@ fi
 #   function in the binary and crashed (rc 139) at the end of the run.
 # - facesim's PhysBAM arrays keep base_pointer = array - 1, so an empty one
 #   frees NULL - 1 + 1; GCC treats null arithmetic as impossible, drops
-#   delete[]'s null check and it segfaults at startup. Build it with
-#   -fno-delete-null-pointer-checks.
+#   delete[]'s null check and it segfaults at startup. That inference comes
+#   from the pointer arithmetic itself, which -fno-delete-null-pointer-checks
+#   (also set) doesn't stop: compute those two delete[] addresses in size_t.
 # - raytrace hangs at exit: a static destructor destroys a condition variable
 #   its worker threads still wait on, which today's glibc waits out forever.
 #   Exit with _exit after rendering (its PARSEC hooks aren't built in).
@@ -60,7 +61,7 @@ fi
 # Applied when .pac-patched is below PARSEC_PATCH_LEVEL, removing the build
 # trees and the installs of packages not yet set up, so nothing keeps old
 # flags.
-PARSEC_PATCH_LEVEL=9
+PARSEC_PATCH_LEVEL=10
 old_level=$(cat "$PARSEC_SRC/.pac-patched" 2> /dev/null || true)
 [[ $old_level =~ ^[0-9]+$ ]] || old_level=0
 if ((old_level != PARSEC_PATCH_LEVEL)); then
@@ -111,6 +112,11 @@ if ((old_level != PARSEC_PATCH_LEVEL)); then
 		sed -i 's| -fexceptions\\"| -fexceptions -fno-delete-null-pointer-checks\\"|' "$fs"
 	grep -q 'fno-delete-null-pointer-checks' "$fs"
 
+	pa="$PARSEC_SRC/pkgs/apps/facesim/src/Public_Library/Arrays"
+	sed -i 's|^\t\tdelete\[\] (base_pointer + 1);$|\t\tdelete[] (T*) ((size_t) base_pointer + sizeof (T)); // pac-metric-eval: no null-arithmetic UB|' "$pa/ARRAY.h"
+	sed -i 's|^\t\tdelete\[\] (base_pointer + length + 1);$|\t\tdelete[] (T*) ((size_t) base_pointer + (size_t) (length + 1) * sizeof (T)); // pac-metric-eval: no null-arithmetic UB|' "$pa/ARRAYS.h"
+	[[ $(grep -c 'pac-metric-eval: no null-arithmetic UB' "$pa/ARRAY.h" "$pa/ARRAYS.h" | grep -c ':1$') == 2 ]]
+
 	rv="$PARSEC_SRC/pkgs/apps/raytrace/src/MiniView/rtview.cxx"
 	if ! grep -q 'pac-metric-eval: skip static destructors' "$rv"; then
 		sed -i -e 's|^    cout << "Done" << endl << flush;$|&\n    fflush(NULL); _exit(0); // pac-metric-eval: skip static destructors, which deadlock|' \
@@ -121,7 +127,7 @@ if ((old_level != PARSEC_PATCH_LEVEL)); then
 	rm -rf "$PARSEC_SRC"/pkgs/*/*/obj "$PARSEC_SRC"/pkgs/libs/{ssl,mesa}/inst
 	# Packages set up before a later fix to their own source: rebuild them
 	# if the tree was patched below the level of that fix.
-	declare -A PARSEC_FIXED_AT=([raytrace]=7 [canneal]=8 [facesim]=9)
+	declare -A PARSEC_FIXED_AT=([raytrace]=7 [canneal]=8 [facesim]=10)
 	for p in "${!PARSEC_FIXED_AT[@]}"; do
 		if ((old_level < PARSEC_FIXED_AT[$p])); then
 			rm -rf "$PARSEC_SRC"/pkgs/*/"$p"/inst "$PARSEC_RUN/$p/.setup-done"
