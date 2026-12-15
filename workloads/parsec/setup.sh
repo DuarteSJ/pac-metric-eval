@@ -43,6 +43,8 @@ fi
 # - raytrace's mesa builds GLw, which needs the libXt headers (not on
 #   traquina); raytrace doesn't use it. RTTL's test_rtvec unit test, built
 #   with raytrace, defines a pow() that clashes with today's <cmath>: skip it.
+# - canneal's atomic.h #defines u_char ... as macros, which break glibc's
+#   typedefs of the same names under gnu++98: include <sys/types.h> instead.
 # - canneal's thread entry point has no return: GCC 8+ treats falling off a
 #   non-void function as unreachable, so each thread ran on into the next
 #   function in the binary and crashed (rc 139) at the end of the run.
@@ -54,8 +56,10 @@ fi
 # Applied when .pac-patched is below PARSEC_PATCH_LEVEL, removing the build
 # trees and the installs of packages not yet set up, so nothing keeps old
 # flags.
-PARSEC_PATCH_LEVEL=7
-if [[ $(cat "$PARSEC_SRC/.pac-patched" 2> /dev/null) != "$PARSEC_PATCH_LEVEL" ]]; then
+PARSEC_PATCH_LEVEL=8
+old_level=$(cat "$PARSEC_SRC/.pac-patched" 2> /dev/null || true)
+[[ $old_level =~ ^[0-9]+$ ]] || old_level=0
+if ((old_level != PARSEC_PATCH_LEVEL)); then
 	cfg="$PARSEC_SRC/config/gcc.bldconf"
 	sed -i -e 's|^export CFLAGS=" -O3|export CFLAGS=" -std=gnu89 -fpermissive -O3|' \
 		-e 's|^export CXXFLAGS="-O3|export CXXFLAGS="-std=gnu++98 -O3|' \
@@ -93,6 +97,11 @@ if [[ $(cat "$PARSEC_SRC/.pac-patched" 2> /dev/null) != "$PARSEC_PATCH_LEVEL" ]]
 		sed -i '/^void\* entry_pt(void\* data)$/,/^}$/ s|^\tptr->Run();$|&\n\treturn NULL;|' "$cn"
 	grep -A4 '^void\* entry_pt(void\* data)$' "$cn" | grep -q 'return NULL;'
 
+	at="$PARSEC_SRC/pkgs/kernels/canneal/src/atomic/atomic.h"
+	sed -i -e 's|^#define u_char unsigned char$|#include <sys/types.h> /* pac-metric-eval: u_char ... as typedefs */|' \
+		-e '/^#define u_\(short\|int\|long\) unsigned \(short\|int\|long\)$/d' "$at"
+	if grep -q '^#define u_' "$at"; then exit 1; fi
+
 	rv="$PARSEC_SRC/pkgs/apps/raytrace/src/MiniView/rtview.cxx"
 	if ! grep -q 'pac-metric-eval: skip static destructors' "$rv"; then
 		sed -i -e 's|^    cout << "Done" << endl << flush;$|&\n    fflush(NULL); _exit(0); // pac-metric-eval: skip static destructors, which deadlock|' \
@@ -101,10 +110,13 @@ if [[ $(cat "$PARSEC_SRC/.pac-patched" 2> /dev/null) != "$PARSEC_PATCH_LEVEL" ]]
 	[[ $(grep -c 'pac-metric-eval: skip static destructors' "$rv") == 1 ]]
 
 	rm -rf "$PARSEC_SRC"/pkgs/*/*/obj "$PARSEC_SRC"/pkgs/libs/{ssl,mesa}/inst
-	# Set up before a fix to their own source: rebuild them too.
-	PARSEC_REBUILD="canneal raytrace"
-	for p in $PARSEC_REBUILD; do
-		rm -rf "$PARSEC_SRC"/pkgs/*/"$p"/inst "$PARSEC_RUN/$p/.setup-done"
+	# Packages set up before a later fix to their own source: rebuild them
+	# if the tree was patched below the level of that fix.
+	declare -A PARSEC_FIXED_AT=([raytrace]=7 [canneal]=8)
+	for p in "${!PARSEC_FIXED_AT[@]}"; do
+		if ((old_level < PARSEC_FIXED_AT[$p])); then
+			rm -rf "$PARSEC_SRC"/pkgs/*/"$p"/inst "$PARSEC_RUN/$p/.setup-done"
+		fi
 	done
 	for p in $PARSEC_WORKLOADS; do
 		[[ -f $PARSEC_RUN/$p/.setup-done ]] || rm -rf "$PARSEC_SRC"/pkgs/*/"$p"/inst
