@@ -7,11 +7,14 @@
 #   ./collect.sh bc-kron 505.mcf_r     # ... or workload names
 #   DRY=1 ./collect.sh all             # print the commands only
 #   ./collect.sh check                 # pre-flight: counters on every tier
+#   QUICK=1 ./collect.sh all           # lighter inputs, ~3-4 h (see below)
 #
 # Knobs (env):
 #   TIERS    index:label:node, in PACT's order (1:dram:0 2:numa:1 3:cxl:2)
 #   CPUS     workload cores, socket 0 (0-7); THREADS (8), as PACT
-#   TIMEOUT  per run (60m); TAG results dir (date)
+#   TIMEOUT  per run (60m; QUICK 20m); TAG results dir (date; QUICK quick-date)
+#   QUICK=1  each folder's lighter inputs (workloads/common.sh): for early
+#            runs that catch failures, not comparable with full ones
 #   per-folder knobs (GAPBS_GRAPHS, YCSB_RECORDS, ...): workloads/*/workload.sh
 # Existing raw files are skipped, so an interrupted collection resumes.
 set -euo pipefail
@@ -22,8 +25,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/../workloads.sh"
 
 TIERS="${TIERS:-1:dram:0 2:numa:1 3:cxl:2}"
-TIMEOUT="${TIMEOUT:-60m}"
-TAG="${TAG:-$(date +%Y%m%d)}"
+if [[ $QUICK == 1 ]]; then
+	TIMEOUT="${TIMEOUT:-20m}"
+	TAG="${TAG:-quick-$(date +%Y%m%d)}"
+else
+	TIMEOUT="${TIMEOUT:-60m}"
+	TAG="${TAG:-$(date +%Y%m%d)}"
+fi
 OUT="$HERE/results/$TAG"
 DRY="${DRY:-0}"
 
@@ -100,7 +108,7 @@ EOF
 	python3 "$HERE/aggregate.py" --check "$dir"
 }
 
-[[ $# -gt 0 ]] || { sed -n '2,16p' "$0"; exit 1; }
+[[ $# -gt 0 ]] || { sed -n '2,19p' "$0"; exit 1; }
 if [[ $1 == check ]]; then
 	preflight
 	exit
@@ -123,6 +131,8 @@ if [[ $DRY != 1 ]]; then
 		echo "cpu     $(lscpu | sed -n 's/^Model name: *//p')"
 		echo "cpus    $CPUS  threads $THREADS"
 		echo "tiers   $TIERS"
+		echo "quick   $QUICK  timeout $TIMEOUT  spec $SPEC_SIZE  gapbs trials ${GAPBS_TRIALS[*]}"
+		echo "        ycsb $YCSB_RECORDS records $YCSB_OPS ops  gpt2 $GPT2_TOKENS tokens"
 		echo "events  ${EVENTS[*]}"
 		echo
 		numactl -H

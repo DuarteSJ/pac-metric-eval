@@ -1,8 +1,13 @@
 # shellcheck shell=bash disable=SC2034  # sets CMD/PRELOAD/ATTACH for the sourcer
-# SPEC CPU 2017, reference inputs, one copy (interface: workloads/README.md).
+# SPEC CPU 2017, reference inputs (train with QUICK), one copy (interface:
+# workloads/README.md).
 
 SPEC_HOME="$WORKLOADS_DIR/spec"
-SPEC_RUN="$SPEC_HOME/run"
+# Input size: ref (refrate/refspeed), or train with QUICK. setup.sh prepares
+# both; run/ holds ref, run-train/ train.
+SPEC_SIZE="${SPEC_SIZE:-$([[ $QUICK == 1 ]] && echo train || echo ref)}"
+spec_run_dir() { if [[ $1 == ref ]]; then echo "$SPEC_HOME/run"; else echo "$SPEC_HOME/run-$1"; fi; }
+SPEC_RUN=$(spec_run_dir "$SPEC_SIZE")
 # The licensed install (shared, read-only for us) and the binaries' label.
 SPEC_DIR="${SPEC_DIR:-/mnt/nas/inesc/ist196723/benchmarks/cpu2017}"
 SPEC_LABEL="${SPEC_LABEL:-mytest}"
@@ -15,10 +20,10 @@ list_spec() {
 	for b in $SPEC_RATE $SPEC_SPEED; do echo "$b"; done
 }
 
-# run/<benchmark>/pact-run.sh (written by setup.sh) runs the benchmark's reference
-# command lines in sequence, in its run directory. Rate benchmarks are
-# single-threaded; speed fp ones use OpenMP (OMP_NUM_THREADS, set by
-# collect.sh).
+# $SPEC_RUN/<benchmark>/pact-run.sh (written by setup.sh) runs the
+# benchmark's command lines for SPEC_SIZE in sequence, in its run directory.
+# Rate benchmarks are single-threaded; speed fp ones use OpenMP
+# (OMP_NUM_THREADS, set by collect.sh).
 cmd_spec() {
 	local rd="$SPEC_RUN/$1"
 	PRELOAD="$rd"

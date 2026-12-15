@@ -9,6 +9,7 @@ workloads/parsec/parsec-3.0*.tar.gz*
 workloads/parsec/build-*.log
 workloads/spec/out/
 workloads/spec/run/
+workloads/spec/run-*/
 workloads/spec/pact-fig2.cfg
 workloads/ycsb/redis/
 workloads/ycsb/ycsb/

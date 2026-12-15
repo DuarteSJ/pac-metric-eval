@@ -6,9 +6,15 @@
 YCSB_HOME="$WORKLOADS_DIR/ycsb"
 REDIS_SRC="$YCSB_HOME/redis"
 YCSB_SRC="$YCSB_HOME/ycsb"
-# YCSB's default ~1 KB records: ~10 GB of data.
-YCSB_RECORDS="${YCSB_RECORDS:-10000000}"
-YCSB_OPS="${YCSB_OPS:-20000000}"
+# YCSB's default ~1 KB records: ~10 GB of data (QUICK: ~2 GB, still far
+# beyond the LLC).
+if [[ $QUICK == 1 ]]; then
+	YCSB_RECORDS="${YCSB_RECORDS:-2000000}"
+	YCSB_OPS="${YCSB_OPS:-4000000}"
+else
+	YCSB_RECORDS="${YCSB_RECORDS:-10000000}"
+	YCSB_OPS="${YCSB_OPS:-20000000}"
+fi
 YCSB_CLIENT_THREADS="${YCSB_CLIENT_THREADS:-16}"
 REDIS_PORT="${REDIS_PORT:-6399}"
 # The client runs outside the measured process: other socket-0 cores, DRAM.

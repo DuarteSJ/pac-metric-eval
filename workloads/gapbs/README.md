@@ -6,7 +6,7 @@ the 5 GAP graphs. PACT used all 30 (`bc-kron` ... `tc-web`).
 | | |
 |---|---|
 | workloads | `<kernel>-<graph>`: kernels `bc bfs cc pr sssp tc` x `GAPBS_GRAPHS` (default `kron road`: 12; all 5 graphs: 30) |
-| arguments | as GAP's `benchmark/bench.mk` (sssp on `.wsg`, tc on `U.sg`, sssp delta 50000 on road, else 2), fewer trials (`GAPBS_TRIALS` in `workload.sh`) |
+| arguments | as GAP's `benchmark/bench.mk` (sssp on `.wsg`, tc on `U.sg`, sssp delta 50000 on road, else 2), fewer trials (`GAPBS_TRIALS` in `workload.sh`; 1 each with `QUICK=1`) |
 | threads | `THREADS` (OpenMP) |
 | setup | `./setup.sh`: clone + build into `src/`, graphs into `graphs/` |
 | disk | kron + road: ~60 GB; all 5 graphs: ~200 GB |

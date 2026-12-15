@@ -13,6 +13,11 @@ GAPBS_GRAPHS="${GAPBS_GRAPHS:-kron road}"
 # Trials per run: GAP's own (benchmark/bench.mk) are 16-64, too long for 3
 # tiers. The metrics are whole-run sums, so the count only scales them.
 declare -A GAPBS_TRIALS=([bfs]=8 [sssp]=8 [pr]=2 [cc]=4 [bc]=2 [tc]=1)
+# QUICK: one trial each (graph loading is then a bigger share of the run).
+if [[ $QUICK == 1 ]]; then
+	for k in "${!GAPBS_TRIALS[@]}"; do GAPBS_TRIALS[$k]=1; done
+	unset k
+fi
 
 list_gapbs() {
 	local k g

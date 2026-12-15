@@ -8,7 +8,7 @@ from the paper's Redis results.
 | | |
 |---|---|
 | workloads | `ycsb-a` ... `ycsb-f` (YCSB's `workloads/workload[a-f]`) |
-| size | `YCSB_RECORDS` 10M records (~1 KB each, ~10 GB), `YCSB_OPS` 20M operations |
+| size | `YCSB_RECORDS` 10M records (~1 KB each, ~10 GB), `YCSB_OPS` 20M operations (`QUICK=1`: 2M, ~2 GB, and 4M) |
 | measured | the Redis server only, during the run phase: `perf stat -p <redis pid>` while the client runs |
 | placement | server on `CPUS` with memory on the tier; client (16 threads) on `CLIENT_CPUS` (8-23) with memory on DRAM |
 | setup | `./setup.sh`: Redis 7.2.10 into `redis/` (pinned: Redis 8 also builds modules that need cmake, clang and Rust), YCSB 0.17.0 Redis binding into `ycsb/`; needs Java |

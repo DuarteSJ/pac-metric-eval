@@ -100,7 +100,8 @@ would be close to zero, so the model uses the offcore count.
 ../setup.sh all                   # once, from fig2/ (see ../README.md)
 ./collect.sh check                # pre-flight, < 1 min: counters on every tier
 DRY=1 ./collect.sh all            # check the commands
-./collect.sh all                  # results/<date>/raw, then models.csv
+QUICK=1 ./collect.sh all          # ~3-4 h, lighter inputs: results/quick-<date>/
+./collect.sh all                  # ~12-14 h: results/<date>/raw, then models.csv
 python3 fig2.py results/<date>/models.csv
 ```
 
@@ -113,6 +114,13 @@ tier under the same perf command as the real runs. It fails if:
 
 It warns if the offcore miss count differs across tiers for the same program,
 and prints, per tier, stalls, misses, L3-miss latency and both MLPs.
+
+`QUICK=1` is for early collections that are likely to hit a failure: each
+folder's lighter inputs (SPEC `train`, 1 GAPBS trial, YCSB 2M records and 4M
+operations, 64 GPT-2 tokens; the rest unchanged), a 20-minute timeout per run
+and its own results tag. Its working sets stay far beyond the 160 MiB LLC
+except for some SPEC train inputs, but its points are not comparable with a
+full run's.
 
 `collect.sh` takes folders or workload names (`./collect.sh gapbs 505.mcf_r`),
 skips runs it already has (resume after an interruption), and records failed

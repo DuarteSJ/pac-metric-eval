@@ -7,6 +7,13 @@ WORKLOADS_DIR="${WORKLOADS_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 CPUS="${CPUS:-0-7}"
 THREADS="${THREADS:-8}"
 
+# QUICK=1: lighter inputs for early, cheaper collections (~3-4 h instead of
+# ~12-14 h). Each workload.sh picks its own quick size (SPEC train inputs,
+# 1 GAPBS trial, a smaller YCSB, fewer GPT-2 tokens); the working sets stay
+# far beyond the LLC except for some SPEC train inputs. Not comparable with
+# full runs: collect.sh keeps them apart (quick-<date> results).
+QUICK="${QUICK:-0}"
+
 # The Demeter fork's workloads (graph500, xsbench, btree, gups, liblinear,
 # silo) are built from its workload/ tree, pinned for reproducibility.
 DEMETER_REPO="${DEMETER_REPO:-https://github.com/DuarteSJ/demeter-criticality.git}"
