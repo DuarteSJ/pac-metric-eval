@@ -46,12 +46,15 @@ fi
 # - canneal's thread entry point has no return: GCC 8+ treats falling off a
 #   non-void function as unreachable, so each thread ran on into the next
 #   function in the binary and crashed (rc 139) at the end of the run.
+# - raytrace hangs at exit: a static destructor destroys a condition variable
+#   its worker threads still wait on, which today's glibc waits out forever.
+#   Exit with _exit after rendering (its PARSEC hooks aren't built in).
 # - swaptions' gcc config is its TBB version, which the global gcc config
 #   gives no TBB include path; build its pthreads version (same native.runconf).
 # Applied when .pac-patched is below PARSEC_PATCH_LEVEL, removing the build
 # trees and the installs of packages not yet set up, so nothing keeps old
 # flags.
-PARSEC_PATCH_LEVEL=6
+PARSEC_PATCH_LEVEL=7
 if [[ $(cat "$PARSEC_SRC/.pac-patched" 2> /dev/null) != "$PARSEC_PATCH_LEVEL" ]]; then
 	cfg="$PARSEC_SRC/config/gcc.bldconf"
 	sed -i -e 's|^export CFLAGS=" -O3|export CFLAGS=" -std=gnu89 -fpermissive -O3|' \
@@ -90,9 +93,16 @@ if [[ $(cat "$PARSEC_SRC/.pac-patched" 2> /dev/null) != "$PARSEC_PATCH_LEVEL" ]]
 		sed -i '/^void\* entry_pt(void\* data)$/,/^}$/ s|^\tptr->Run();$|&\n\treturn NULL;|' "$cn"
 	grep -A4 '^void\* entry_pt(void\* data)$' "$cn" | grep -q 'return NULL;'
 
+	rv="$PARSEC_SRC/pkgs/apps/raytrace/src/MiniView/rtview.cxx"
+	if ! grep -q 'pac-metric-eval: skip static destructors' "$rv"; then
+		sed -i -e 's|^    cout << "Done" << endl << flush;$|&\n    fflush(NULL); _exit(0); // pac-metric-eval: skip static destructors, which deadlock|' \
+			-e '1i #include <cstdio>\n#include <unistd.h>' "$rv"
+	fi
+	[[ $(grep -c 'pac-metric-eval: skip static destructors' "$rv") == 1 ]]
+
 	rm -rf "$PARSEC_SRC"/pkgs/*/*/obj "$PARSEC_SRC"/pkgs/libs/{ssl,mesa}/inst
 	# Set up before a fix to their own source: rebuild them too.
-	PARSEC_REBUILD="canneal"
+	PARSEC_REBUILD="canneal raytrace"
 	for p in $PARSEC_REBUILD; do
 		rm -rf "$PARSEC_SRC"/pkgs/*/"$p"/inst "$PARSEC_RUN/$p/.setup-done"
 	done
