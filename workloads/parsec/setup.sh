@@ -48,6 +48,10 @@ fi
 # - canneal's thread entry point has no return: GCC 8+ treats falling off a
 #   non-void function as unreachable, so each thread ran on into the next
 #   function in the binary and crashed (rc 139) at the end of the run.
+# - facesim's PhysBAM arrays keep base_pointer = array - 1, so an empty one
+#   frees NULL - 1 + 1; GCC treats null arithmetic as impossible, drops
+#   delete[]'s null check and it segfaults at startup. Build it with
+#   -fno-delete-null-pointer-checks.
 # - raytrace hangs at exit: a static destructor destroys a condition variable
 #   its worker threads still wait on, which today's glibc waits out forever.
 #   Exit with _exit after rendering (its PARSEC hooks aren't built in).
@@ -56,7 +60,7 @@ fi
 # Applied when .pac-patched is below PARSEC_PATCH_LEVEL, removing the build
 # trees and the installs of packages not yet set up, so nothing keeps old
 # flags.
-PARSEC_PATCH_LEVEL=8
+PARSEC_PATCH_LEVEL=9
 old_level=$(cat "$PARSEC_SRC/.pac-patched" 2> /dev/null || true)
 [[ $old_level =~ ^[0-9]+$ ]] || old_level=0
 if ((old_level != PARSEC_PATCH_LEVEL)); then
@@ -102,6 +106,11 @@ if ((old_level != PARSEC_PATCH_LEVEL)); then
 		-e '/^#define u_\(short\|int\|long\) unsigned \(short\|int\|long\)$/d' "$at"
 	if grep -q '^#define u_' "$at"; then exit 1; fi
 
+	fs="$PARSEC_SRC/pkgs/apps/facesim/parsec/gcc-pthreads.bldconf"
+	grep -q 'fno-delete-null-pointer-checks' "$fs" ||
+		sed -i 's| -fexceptions\\"| -fexceptions -fno-delete-null-pointer-checks\\"|' "$fs"
+	grep -q 'fno-delete-null-pointer-checks' "$fs"
+
 	rv="$PARSEC_SRC/pkgs/apps/raytrace/src/MiniView/rtview.cxx"
 	if ! grep -q 'pac-metric-eval: skip static destructors' "$rv"; then
 		sed -i -e 's|^    cout << "Done" << endl << flush;$|&\n    fflush(NULL); _exit(0); // pac-metric-eval: skip static destructors, which deadlock|' \
@@ -112,7 +121,7 @@ if ((old_level != PARSEC_PATCH_LEVEL)); then
 	rm -rf "$PARSEC_SRC"/pkgs/*/*/obj "$PARSEC_SRC"/pkgs/libs/{ssl,mesa}/inst
 	# Packages set up before a later fix to their own source: rebuild them
 	# if the tree was patched below the level of that fix.
-	declare -A PARSEC_FIXED_AT=([raytrace]=7 [canneal]=8)
+	declare -A PARSEC_FIXED_AT=([raytrace]=7 [canneal]=8 [facesim]=9)
 	for p in "${!PARSEC_FIXED_AT[@]}"; do
 		if ((old_level < PARSEC_FIXED_AT[$p])); then
 			rm -rf "$PARSEC_SRC"/pkgs/*/"$p"/inst "$PARSEC_RUN/$p/.setup-done"
