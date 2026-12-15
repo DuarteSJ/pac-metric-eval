@@ -15,6 +15,9 @@ else
 	YCSB_RECORDS="${YCSB_RECORDS:-10000000}"
 	YCSB_OPS="${YCSB_OPS:-20000000}"
 fi
+# E is scans (up to 100 records each): ~2,100 ops/s against ~110,000 for the
+# others on traquina, so it runs 1/20 of the operations (QUICK: ~95 s).
+YCSB_OPS_E="${YCSB_OPS_E:-$((YCSB_OPS / 20))}"
 YCSB_CLIENT_THREADS="${YCSB_CLIENT_THREADS:-16}"
 REDIS_PORT="${REDIS_PORT:-6399}"
 # The client runs outside the measured process: other socket-0 cores, DRAM.
@@ -29,10 +32,12 @@ list_ycsb() {
 
 # ycsb_client load|run LETTER: sets CMD to the YCSB client.
 ycsb_client() {
+	local ops=$YCSB_OPS
+	[[ $2 == e ]] && ops=$YCSB_OPS_E
 	CMD=(numactl --physcpubind="$CLIENT_CPUS" --membind="$CLIENT_NODE"
 		"$YCSB_SRC/bin/ycsb.sh" "$1" redis -s -P "$YCSB_SRC/workloads/workload$2"
 		-p redis.host=127.0.0.1 -p redis.port="$REDIS_PORT"
-		-p recordcount="$YCSB_RECORDS" -p operationcount="$YCSB_OPS"
+		-p recordcount="$YCSB_RECORDS" -p operationcount="$ops"
 		-threads "$YCSB_CLIENT_THREADS")
 }
 

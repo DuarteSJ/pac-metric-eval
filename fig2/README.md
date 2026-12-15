@@ -33,7 +33,7 @@ by default (252 runs over 3 tiers).
 | folder | workloads | PACT's 96 |
 |---|---|---|
 | `gapbs` | 12 (6 kernels x kron, road); 30 with `GAPBS_GRAPHS` set to all 5 graphs | 30 |
-| `spec` | 43 SPEC CPU 2017 (36 built in the install) | 43 |
+| `spec` | 43 SPEC CPU 2017 (34 run: 36 built in the install, omnetpp broken) | 43 |
 | `parsec` | 13 | 13 |
 | `ycsb` | 6, on Redis | 6 |
 | `gpt2` | 4 | 4 |

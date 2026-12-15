@@ -19,6 +19,12 @@ Not built in the install (no `mytest` binary), skipped by `setup.sh`:
 628.pop2_s` (the Fortran/C++ ones that often fail with recent compilers;
 traquina also has no `gfortran`). So 36 of 43 for now.
 
+Built but broken: `520.omnetpp_r` and `620.omnetpp_s` exit 1 at startup, ref
+and train alike: `Register_Function() or cMathFunction: attempt to register
+function "SPEC_HYPOT" with wrong number of arguments 2, should be 3`. Their
+setup is kept, but `list_spec` leaves them out, with the 7 above
+(`SPEC_SKIP`), so 34 run.
+
 `runcpu --nobuild` with `--output_root` failed on traquina (2026-11-17) for
 every benchmark: it looks for binaries under `out/`, and the config copy has
 none of their build hashes. `setup.sh` now copies the binaries into
