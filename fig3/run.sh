@@ -7,6 +7,7 @@
 #   TIER=numa ./run.sh                # slow tier = remote-socket DDR (node 1)
 #   PLACEMENT=interleave ./run.sh     # pages interleaved over node 0 and the slow tier
 #   PLACEMENT=tiered ./run.sh         # hot pages in DRAM, cold on CXL (see below)
+#   PLACEMENT=capped ./run.sh         # same, with only FAST_GB of DRAM (see below)
 #
 # PLACEMENT=tiered (cxl only): bc starts with no memory policy (so the graph
 # loads into node 0), its pages are moved to CXL with migratepages once the
@@ -16,13 +17,22 @@
 # processes in DRAM are not affected. Placement over time -> placement.csv,
 # event times (on perf -I's clock) -> events.txt.
 #
+# PLACEMENT=capped (cxl only), PACT's setup without its memmap= reboot: node
+# 0's free memory beyond FAST_GB is reserved as hugepages (after dropping the
+# page cache), bc is bound to node 0 and CXL with NUMA balancing allowed
+# (numactl -b --membind=0,2), so first touch fills the small DRAM and spills
+# to CXL, then kernel.numa_balancing=2 promotes hot pages and
+# demotion_enabled=true lets kswapd demote cold ones to make room. Hugepages,
+# demotion and numa_balancing are restored on exit.
+#
 # TOR-MLP is filtered to the slow tier in every placement, so with interleave
 # or tiered it is the slow tier's own MLP while the core MLPs mix both tiers:
 # that difference is what those runs measure.
 #
 # Knobs (env):
 #   TIER        cxl | numa                                (cxl)
-#   PLACEMENT   bind | interleave | tiered                (bind)
+#   PLACEMENT   bind | interleave | tiered | capped       (bind)
+#   FAST_GB     capped: DRAM left on node 0 for bc, GB    (10: 1:1 for bc-kron's ~20 GB RSS)
 #   CPUS        workload cores, physical, socket 0        (0-7)
 #   THREADS     OMP threads                               (8)
 #   INTERVAL_MS perf sampling interval; PACT uses 20 ms   (20)
@@ -33,7 +43,8 @@
 #   FORCE       1: run even if a fig2 collection is running (it shares the
 #               uncore counters and socket 0, so both results would be off)
 #
-# Needs sudo for perf (system-wide uncore) and, with tiered, for the sysctl.
+# Needs sudo for perf (system-wide uncore) and, with tiered or capped, for
+# the sysctls and hugepages.
 set -euo pipefail
 # perf prints decimal commas under e.g. pt_PT, which breaks -x, output.
 export LC_ALL=C
@@ -48,6 +59,7 @@ INTERVAL_MS="${INTERVAL_MS:-20}"
 BC_ARGS="${BC_ARGS:--i4 -n4}"
 TIMEOUT="${TIMEOUT:-30m}"
 PLACEMENT="${PLACEMENT:-bind}"
+FAST_GB="${FAST_GB:-10}"
 if [[ $PLACEMENT == bind ]]; then TAG="${TAG:-$TIER}"; else TAG="${TAG:-$TIER-$PLACEMENT}"; fi
 OUT="${OUT:-$HERE/runs/$TAG-$(date +%Y%m%d-%H%M%S)}"
 CPU_SOCKET=0
@@ -92,11 +104,12 @@ esac
 case $PLACEMENT in
 bind) NUMA_ARGS=(--membind="$MEMNODE") ;;
 interleave) NUMA_ARGS=(--interleave="0,$MEMNODE") ;;
-tiered)
-	[[ $TIER == cxl ]] || { echo "PLACEMENT=tiered needs TIER=cxl (a lower memory tier)" >&2; exit 1; }
+tiered | capped)
+	[[ $TIER == cxl ]] || { echo "PLACEMENT=$PLACEMENT needs TIER=cxl (a lower memory tier)" >&2; exit 1; }
 	NUMA_ARGS=()
+	[[ $PLACEMENT == capped ]] && NUMA_ARGS=(--balancing --membind="0,$MEMNODE")
 	;;
-*) echo "PLACEMENT must be bind, interleave or tiered" >&2; exit 1 ;;
+*) echo "PLACEMENT must be bind, interleave, tiered or capped" >&2; exit 1 ;;
 esac
 
 # --- events -------------------------------------------------------------------
@@ -168,12 +181,44 @@ T0=$(date +%s.%N)
 now() { awk -v t0="$T0" -v t="$(date +%s.%N)" 'BEGIN { printf "%.3f", t - t0 }'; }
 : > "$OUT/events.txt"
 
-if [[ $PLACEMENT == tiered ]]; then
-	NB_OLD=$(cat /proc/sys/kernel/numa_balancing)
-	restore_nb() { sudo sysctl -q -w kernel.numa_balancing="$NB_OLD"; }
-	trap restore_nb EXIT
-	echo "numa_balancing $NB_OLD -> 2 (restored on exit)"
-	sudo sysctl -q -w kernel.numa_balancing=2
+# System settings changed for tiered/capped, restored on exit.
+HP=/sys/devices/system/node/node0/hugepages
+RESTORE=()
+restore() {
+	local cmd
+	for cmd in "${RESTORE[@]}"; do eval "$cmd" || echo "restore failed: $cmd" >&2; done
+}
+trap restore EXIT
+setting() { # setting FILE VALUE: write as root, restore the old value on exit
+	RESTORE+=("echo $(cat "$1") | sudo tee $1 > /dev/null")
+	echo "$2" | sudo tee "$1" > /dev/null
+}
+node0_free_gb() { awk '/MemFree/ { printf "%d", $4 / 1048576 }' /sys/devices/system/node/node0/meminfo; }
+
+if [[ $PLACEMENT == tiered || $PLACEMENT == capped ]]; then
+	echo "numa_balancing $(cat /proc/sys/kernel/numa_balancing) -> 2 (restored on exit)"
+	setting /proc/sys/kernel/numa_balancing 2
+fi
+if [[ $PLACEMENT == capped ]]; then
+	setting /sys/kernel/mm/numa/demotion_enabled true
+	sync
+	echo 1 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+	free_gb=$(node0_free_gb)
+	want=$((free_gb - FAST_GB))
+	((want > 0)) || { echo "node 0 has only $free_gb GB free" >&2; exit 1; }
+	# 1 GB pages first; fragmentation can leave some unallocated, so top up
+	# with 2 MB pages.
+	g1=$(cat "$HP/hugepages-1048576kB/nr_hugepages")
+	setting "$HP/hugepages-1048576kB/nr_hugepages" $((g1 + want))
+	got=$(($(cat "$HP/hugepages-1048576kB/nr_hugepages") - g1))
+	if ((got < want)); then
+		m2=$(cat "$HP/hugepages-2048kB/nr_hugepages")
+		setting "$HP/hugepages-2048kB/nr_hugepages" $((m2 + (want - got) * 512))
+	fi
+	left=$(node0_free_gb)
+	echo "node 0: $free_gb GB free, reserved $want GB as hugepages ($got x 1 GB), $left GB left for bc"
+	# Into meta.txt's key/value block (plot.py stops at its first blank line).
+	sed -i "s/^placement   .*/& (node 0: $left GB free for bc, FAST_GB=$FAST_GB)/" "$OUT/meta.txt"
 fi
 
 # Placement watcher: once bc's graph is loaded, a numastat snapshot (with
@@ -200,11 +245,11 @@ fi
 		echo "$(now) migrate_end" >> "$OUT/events.txt"
 		numastat -p "$pid" > "$OUT/numastat-migrated.txt" 2>&1
 	fi
-	echo "t,node0_mb,node${MEMNODE}_mb,pgpromote_success" > "$OUT/placement.csv"
+	echo "t,node0_mb,node${MEMNODE}_mb,pgpromote_success,pgdemote_kswapd" > "$OUT/placement.csv"
 	while test -d "/proc/$pid"; do
 		# numastat -p's "Total" row: one column per node (node N is field N+2).
 		row=$(numastat -p "$pid" 2> /dev/null | awk -v f="$((MEMNODE + 2))" '/^Total/ { print $2 "," $f }')
-		promo=$(awk '/^pgpromote_success/ { print $2 }' /proc/vmstat)
+		promo=$(awk '/^pgpromote_success/ { p = $2 } /^pgdemote_kswapd/ { d = $2 } END { print p "," d }' /proc/vmstat)
 		[[ -n $row ]] && echo "$(now),$row,$promo" >> "$OUT/placement.csv"
 		sleep 2
 	done

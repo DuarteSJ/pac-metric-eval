@@ -357,7 +357,8 @@ def main():
         ylim_r = max(40, 10 * math.ceil(peak_r * 1.1 / 10))
 
     fig, (a, b) = plt.subplots(1, 2, figsize=(10, 3.2), constrained_layout=True)
-    where = meta['tier'].upper() + ("" if meta.get("placement", "bind") == "bind" else f" {meta['placement']}")
+    place = meta.get("placement", "bind").split()[0]
+    where = meta['tier'].upper() + ("" if place == "bind" else f" {place}")
     panel(a, shown_a, f"[a] Temporal MLP (bc-kron, {where}, {threads}T)",
           (x0, x1), ylim_l, ylim_r, events)
     rb = panel(b, zoom, "[b] MLP Stability", (z0, z1), ylim_l, ylim_r, events)

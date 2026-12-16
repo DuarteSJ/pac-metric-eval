@@ -47,6 +47,7 @@ TIER=numa ./run.sh                          # remote-DDR slow tier, for comparis
 CPUS=0-31 THREADS=32 TAG=cxl-32t ./run.sh   # one thread per CHA
 PLACEMENT=interleave ./run.sh               # pages over node 0 and CXL
 PLACEMENT=tiered ./run.sh                   # hot in DRAM via numa_balancing=2
+PLACEMENT=capped FAST_GB=10 ./run.sh        # same, with 10 GB of DRAM (PACT's 1:1)
 python3 plot.py runs/cxl-<date>             # -> fig3.pdf/png, metrics.csv, summary.txt
 ```
 
@@ -93,7 +94,22 @@ Order:
    system-wide (traquina's default is 1); `run.sh` restores it on exit.
    `placement.csv` logs MB per node and promotions every 2 s; the steady
    state starts after the move (`--from` to start later, once promotion
-   settles).
+   settles). DRAM is not limited and nothing is demoted, so over time CXL
+   keeps only what the kernel never found hot.
+4. `PLACEMENT=capped`: PACT's own setup (a fast tier smaller than the
+   working set), without its `memmap=` reboot.
+   - Node 0's free memory beyond `FAST_GB` (default 10, 1:1 for bc-kron's
+     ~20 GB RSS) is reserved as hugepages, after dropping the page cache.
+   - bc runs under `numactl -b --membind=0,2`: first touch fills the small
+     DRAM and spills to CXL, and NUMA balancing is allowed to move its pages.
+   - `numa_balancing=2` promotes hot pages, and `demotion_enabled=true` lets
+     kswapd demote cold ones to make room.
+   - Hugepages, demotion and numa_balancing are restored on exit, even on
+     errors.
+
+   `placement.csv` also logs `pgdemote_kswapd`. If demotion stalls under
+   sustained pressure (PACT ships a `kswapdrst` module for this), it shows
+   as promotions stopping while node 0 stays full.
 
 TOR-MLP stays filtered to CXL in all three. `COUNTER0_OCCUPANCY` measures
 whichever event sits in counter 0, so one run gets one tier's TOR-MLP, which
