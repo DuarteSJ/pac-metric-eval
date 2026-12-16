@@ -4,7 +4,9 @@
   python3 plot.py runs/numa-YYYYmmdd-HHMMSS [--zoom 80 95] [--bin 1.0]
 
 (a) whole run, counters binned to --bin seconds; (b) zoom at the raw
-perf interval. Left axis: L2MLP (red), TOR-MLP (blue). Right axis:
+perf interval. Left axis: L2MLP (red), L3-miss MLP (black, runs that have
+it), TOR-MLP (blue). Dotted lines mark events.txt (graph loaded, with
+PLACEMENT=tiered the move to CXL). Right axis:
 Bandwidth x Latency / 64B (gray). Writes fig3.pdf/.png, metrics.csv and
 summary.txt into the run directory.
 
@@ -13,13 +15,21 @@ Metrics are ratios of summed counters, so binning never averages ratios:
              the paper's [7], SKX Info_Memory_Latency_Load_L2_MLP: demand
              loads only. Runs without these events fall back to l2mlp_all.
   l2mlp_all = oro_data_rd / oro_cyc_data_rd: also L2 prefetches (EMR's
-             definition of the same metric; metrics.csv and summary only)
+             definition of the same metric; recorded by earlier runs only)
+  l3m_mlp  = oro_l3m / oro_cyc_l3m: L3-miss demand reads, all tiers  (workload cores)
   TOR-MLP  = tor_occ / tor_cyc                               (CPU socket CHAs)
   latency  = tor_occ / tor_ins CHA cycles, / CHA clock -> ns (CPU socket CHAs)
   BW       = bw_rd * rd_bytes [+ bw_wr * wr_bytes] / dt      (slow tier)
   approx   = BW * latency / 64B
   inflight = tor_occ / per-CHA clock: mean outstanding slow-tier demand reads
              across the socket (metrics.csv only)
+
+Steady state (summary) starts after the graph load, or with PLACEMENT=tiered
+after the move to CXL (--from overrides). For each core MLP it reports, per
+raw interval and in --bin bins, Pearson r with TOR-MLP and the ratio
+core / TOR-MLP: its median, p10-p90 and p90/p10, unweighted and weighted by
+slow-tier misses (TOR inserts). PACT uses MLP as a per-window scale on
+slow-tier accesses, so a steady ratio matters, not ratio = 1.
 """
 import argparse
 import csv
@@ -30,7 +40,7 @@ from collections import defaultdict
 from pathlib import Path
 
 CPU_EVENTS = ("oro_demand_rd", "oro_cyc_demand_rd", "oro_data_rd", "oro_cyc_data_rd",
-              "tor_occ", "tor_cyc", "tor_ins", "cha_clk")
+              "oro_l3m", "oro_cyc_l3m", "tor_occ", "tor_cyc", "tor_ins", "cha_clk")
 MEM_EVENTS = ("bw_rd", "bw_wr")
 
 
@@ -104,6 +114,8 @@ def metrics(r, meta, writes):
         "l2mlp": every if math.isnan(demand) else demand,
         "l2mlp_demand": demand,
         "l2mlp_all": every,
+        "l3m_mlp": div(r["oro_l3m"], r["oro_cyc_l3m"]),
+        "slow_misses": r["tor_ins"],
         "tor_mlp": div(r["tor_occ"], r["tor_cyc"]),
         "lat_ns": lat_s * 1e9,
         "bw_gbs": bw / 1e9,
@@ -142,12 +154,52 @@ def read_time(run):
     return 0.0
 
 
+def read_events(run):
+    """events.txt: "t label" lines on perf -I's clock (newer runs only)."""
+    ev = {}
+    path = run / "events.txt"
+    if path.exists():
+        for line in path.read_text().splitlines():
+            t, _, label = line.partition(" ")
+            if label:
+                ev[label.strip()] = float(t)
+    return ev
+
+
+def wquantile(pairs, q):
+    """Weighted quantile of (value, weight) pairs."""
+    pairs = sorted((v, w) for v, w in pairs if not (math.isnan(v) or math.isnan(w)) and w > 0)
+    if not pairs:
+        return math.nan
+    total, acc = sum(w for _, w in pairs), 0.0
+    for v, w in pairs:
+        acc += w
+        if acc >= q * total:
+            return v
+    return pairs[-1][0]
+
+
+def ratio_stats(ms, key):
+    """core MLP / TOR-MLP over intervals: r, and the ratio's spread, plain and
+    weighted by slow-tier misses."""
+    pairs = [(m[key] / m["tor_mlp"], m["slow_misses"]) for m in ms
+             if not (math.isnan(m[key]) or math.isnan(m["tor_mlp"])) and m["tor_mlp"] > 0]
+    if len(pairs) < 3:
+        return "n/a"
+    plain = [(v, 1.0) for v, _ in pairs]
+    q = lambda ps, x: wquantile(ps, x)
+    fmt = lambda ps: (f"median {q(ps, .5):.2f}  p10-p90 {q(ps, .1):.2f}-{q(ps, .9):.2f}"
+                      f" ({q(ps, .9) / q(ps, .1):.2f}x)")
+    r = pearson([m[key] for m in ms], [m["tor_mlp"] for m in ms])
+    return f"r {r:.3f} | ratio {fmt(plain)} | miss-weighted {fmt(pairs)}"
+
+
 def percentile(xs, q):
     xs = sorted(x for x in xs if not math.isnan(x))
     return xs[min(len(xs) - 1, int(q * len(xs)))] if xs else 0.0
 
 
-def panel(ax, ms, title, xlim, ylim_l, ylim_r):
+def panel(ax, ms, title, xlim, ylim_l, ylim_r, events=None):
     t = [m["t"] for m in ms]
     # Paper style: light-gray approximation on its own right-hand scale, behind
     # translucent L2MLP / TOR-MLP (overlap reads as purple).
@@ -160,6 +212,11 @@ def panel(ax, ms, title, xlim, ylim_l, ylim_r):
     ax.patch.set_visible(False)
     ax.plot(t, [m["l2mlp"] for m in ms], color="#ff3b3b", alpha=0.8, lw=1.0, label="L2MLP")
     ax.plot(t, [m["tor_mlp"] for m in ms], color="#4b4bff", alpha=0.6, lw=1.0, label="TOR-MLP")
+    if any(not math.isnan(m["l3m_mlp"]) for m in ms):
+        ax.plot(t, [m["l3m_mlp"] for m in ms], color="black", alpha=0.7, lw=1.0, label="L3-miss MLP")
+    for label, te in (events or {}).items():
+        if xlim[0] <= te <= xlim[1]:
+            ax.axvline(te, color="0.4", ls=":", lw=0.8)
     ax.set_xlim(*xlim)
     ax.set_ylim(0, ylim_l)
     ax.set_xlabel("Time (s)")
@@ -178,6 +235,8 @@ def main():
                     help="panel (a) bin width in s (default 0: raw intervals, as in the paper)")
     ap.add_argument("--xlim", type=float, nargs=2, metavar=("START", "END"),
                     help="panel (a) window in s (default: paper's 50-150, else graph load to end)")
+    ap.add_argument("--from", dest="t_from", type=float,
+                    help="steady-state start in s (default: graph load, or end of the move to CXL)")
     ap.add_argument("--reads-only", action="store_true",
                     help="BW from slow-tier reads only (default: reads + writes)")
     ap.add_argument("--ylim", type=float, nargs=2, metavar=("MLP", "APPROX"),
@@ -211,6 +270,8 @@ def main():
         z0, z1 = max(0.0, end / 2 - 7.5), min(end, end / 2 + 7.5)
     zoom = [m for m in raw if z0 <= m["t"] <= z1]
     t_read = read_time(args.run)
+    events = read_events(args.run)
+    t_steady = args.t_from if args.t_from is not None else max(t_read, events.get("migrate_end", 0.0))
     if args.xlim:
         x0, x1 = args.xlim
     elif end >= 150 and t_read < 50:
@@ -225,8 +286,10 @@ def main():
         for e in ("dt",) + CPU_EVENTS + MEM_EVENTS:
             total[e] += r[e]
     tot = metrics(total, meta, writes)
-    # Steady state: after the graph load, in --bin bins.
-    steady = [m for m in coarse if m["t"] - args.bin >= t_read]
+    # Steady state: after the graph load (and the move to CXL), in --bin bins
+    # and per raw interval.
+    steady = [m for m in coarse if m["t"] - args.bin >= t_steady]
+    steady_raw = [m for m in raw if m["t"] >= t_steady]
     ratio = [m["l2mlp"] / m["tor_mlp"] for m in steady
              if not math.isnan(m["l2mlp"]) and not math.isnan(m["tor_mlp"]) and m["tor_mlp"]]
     rq = [percentile(ratio, q) for q in (0.25, 0.5, 0.75)]
@@ -235,12 +298,14 @@ def main():
     variant = ("demand loads (paper's [7])" if not math.isnan(tot["l2mlp_demand"])
                else "DATA_RD incl. L2 prefetch (run has no demand events)")
     threads = meta.get("threads", "?")
+    has_l3m = not math.isnan(tot["l3m_mlp"])
     summary = "\n".join([
         f"run            {args.run}",
-        f"slow tier      {meta['tier']} (node {meta['memnode']})",
+        f"slow tier      {meta['tier']} (node {meta['memnode']}), placement {meta.get('placement', 'bind')}",
         f"duration       {end:.1f} s, {len(recs)} intervals of {meta['interval_ms']} ms",
         f"L2MLP          {tot['l2mlp']:.2f} (whole run), {variant}",
         f"L2MLP all      {tot['l2mlp_all']:.2f} (DATA_RD: demand + L2 prefetch)",
+        f"L3-miss MLP    {tot['l3m_mlp']:.2f} (L3_MISS_DEMAND_DATA_RD, all tiers)",
         f"TOR-MLP        {tot['tor_mlp']:.2f}",
         f"BWxLat/64B     {tot['approx_mlp']:.2f}  (BW {'rd+wr' if writes else 'rd'})",
         f"slow-tier lat  {tot['lat_ns']:.0f} ns (TOR occ/inserts, demand reads)",
@@ -252,7 +317,7 @@ def main():
         f"  {args.bin:g}s-bins {pearson(col(coarse, 'tor_mlp'), col(coarse, 'l2mlp')):.3f}",
         f"pearson(BWxLat, TOR-MLP)     raw {pearson(col(raw, 'approx_mlp'), col(raw, 'tor_mlp')):.3f}"
         f"  {args.bin:g}s-bins {pearson(col(coarse, 'approx_mlp'), col(coarse, 'tor_mlp')):.3f}",
-        f"steady (t > read {t_read:.1f}s, {args.bin:g}s bins, {threads} threads, {meta['nr_cha']} CHAs):",
+        f"steady (t > {t_steady:.1f}s, {args.bin:g}s bins, {threads} threads, {meta['nr_cha']} CHAs):",
         f"  pearson(TOR-MLP, L2MLP)    {pearson(col(steady, 'tor_mlp'), col(steady, 'l2mlp')):.3f}",
         f"  pearson(BWxLat, TOR-MLP)   {pearson(col(steady, 'approx_mlp'), col(steady, 'tor_mlp')):.3f}",
         f"  L2MLP / TOR-MLP            median {rq[1]:.2f}  IQR {rq[0]:.2f}-{rq[2]:.2f}",
@@ -263,6 +328,13 @@ def main():
         f"{mean(col(steady, 'tor_mlp')):.2f}  BWxLat {mean(col(steady, 'approx_mlp')):.2f}",
         f"zoom {z0:g}-{z1:g}s     TOR-MLP mean {mean(col(zoom, 'tor_mlp')):.2f}, "
         f"L2MLP mean {mean(col(zoom, 'l2mlp')):.2f}",
+        f"core MLP vs TOR-MLP, steady, per raw interval ({len(steady_raw)}):",
+        f"  L2MLP        {ratio_stats(steady_raw, 'l2mlp')}",
+        f"  L3-miss MLP  {ratio_stats(steady_raw, 'l3m_mlp') if has_l3m else 'not recorded'}",
+        f"core MLP vs TOR-MLP, steady, {args.bin:g}s bins ({len(steady)}):",
+        f"  L2MLP        {ratio_stats(steady, 'l2mlp')}",
+        f"  L3-miss MLP  {ratio_stats(steady, 'l3m_mlp') if has_l3m else 'not recorded'}",
+        f"events         " + (", ".join(f"{k} {v:.1f}s" for k, v in events.items()) or "none"),
     ])
     print(summary)
     (args.run / "summary.txt").write_text(summary + "\n")
@@ -278,15 +350,17 @@ def main():
         ylim_l, ylim_r = args.ylim
     else:
         peak_l = percentile(finite(col(shown_a, "l2mlp") + col(shown_a, "tor_mlp") +
-                                   col(zoom, "l2mlp") + col(zoom, "tor_mlp")), 0.99)
+                                   col(shown_a, "l3m_mlp") + col(zoom, "l2mlp") +
+                                   col(zoom, "tor_mlp") + col(zoom, "l3m_mlp")), 0.99)
         peak_r = percentile(finite(col(shown_a, "approx_mlp") + col(zoom, "approx_mlp")), 0.99)
         ylim_l = max(10, 2 * math.ceil(peak_l * 1.1 / 2))
         ylim_r = max(40, 10 * math.ceil(peak_r * 1.1 / 10))
 
     fig, (a, b) = plt.subplots(1, 2, figsize=(10, 3.2), constrained_layout=True)
-    panel(a, shown_a, f"[a] Temporal MLP (bc-kron, {meta['tier'].upper()}, {threads}T)",
-          (x0, x1), ylim_l, ylim_r)
-    rb = panel(b, zoom, "[b] MLP Stability", (z0, z1), ylim_l, ylim_r)
+    where = meta['tier'].upper() + ("" if meta.get("placement", "bind") == "bind" else f" {meta['placement']}")
+    panel(a, shown_a, f"[a] Temporal MLP (bc-kron, {where}, {threads}T)",
+          (x0, x1), ylim_l, ylim_r, events)
+    rb = panel(b, zoom, "[b] MLP Stability", (z0, z1), ylim_l, ylim_r, events)
     handles = b.get_legend_handles_labels()[0] + rb.get_legend_handles_labels()[0]
     b.legend(handles, [h.get_label() for h in handles], loc="upper right", frameon=False, fontsize=8)
     for ext in ("pdf", "png"):

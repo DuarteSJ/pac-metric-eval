@@ -6,7 +6,8 @@ three MLP estimates over time.
 
 | series | definition | counters |
 |---|---|---|
-| L2MLP (red) | `Info_Memory_Latency_Load_L2_MLP`, workload cores | `OFFCORE_REQUESTS_OUTSTANDING.DATA_RD / .CYCLES_WITH_DATA_RD` |
+| L2MLP (red) | `Info_Memory_Latency_Load_L2_MLP`, workload cores (SKX definition: demand loads) | `OFFCORE_REQUESTS_OUTSTANDING.DEMAND_DATA_RD / .CYCLES_WITH_DEMAND_DATA_RD` |
+| L3-miss MLP (black) | global MLP a VM can read (not in the paper), workload cores | `OFFCORE_REQUESTS_OUTSTANDING.L3_MISS_DEMAND_DATA_RD` / the same with cmask=1 |
 | TOR-MLP (blue) | ΔT1/ΔT2 summed over the CPU socket's CHAs (Alg. 1) | T1 `UNC_CHA_TOR_OCCUPANCY.IA_MISS_DRD_<tier>`, T2 `UNC_CHA_COUNTER0_OCCUPANCY` thresh=1 |
 | BW×Latency/64B (gray, right axis) | Little's law | slow-tier bytes/s × TOR latency (T1 / `TOR_INSERTS`) |
 
@@ -44,6 +45,8 @@ cd fig3
 ./run.sh                                    # -> runs/cxl-<date>/
 TIER=numa ./run.sh                          # remote-DDR slow tier, for comparison
 CPUS=0-31 THREADS=32 TAG=cxl-32t ./run.sh   # one thread per CHA
+PLACEMENT=interleave ./run.sh               # pages over node 0 and CXL
+PLACEMENT=tiered ./run.sh                   # hot in DRAM via numa_balancing=2
 python3 plot.py runs/cxl-<date>             # -> fig3.pdf/png, metrics.csv, summary.txt
 ```
 
@@ -67,6 +70,37 @@ Knobs are listed in the `run.sh` header: `TIER`, `CPUS`, `THREADS`,
 - `--bin` sets the bin width for the steady-state stats (default 1 s).
 - `--ylim L R` sets the y-axis tops (`10 40` = paper).
 - `--reads-only` drops writes from BW.
+
+## Global vs per-tier MLP
+
+The thesis question: can a VM, which cannot read CHA/TOR, use a global core
+MLP (L3-miss MLP) in PACT's S = k·N_slow/MLP instead of the slow tier's own
+TOR-MLP? PACT applies MLP as one scale per 20 ms window to all slow-tier
+samples, and promotes by a relative top bin, so a constant ratio between the
+two is harmless (the paper, §4.2.3: "accurately capturing MLP's temporal
+variation is more critical than matching its absolute value"). What matters
+is how steady core / TOR-MLP is from window to window. `summary.txt` reports
+it per raw interval and per 1 s bin, plain and weighted by slow-tier misses.
+
+Order:
+1. `PLACEMENT=bind` (all on CXL, 8 and 32 threads): both MLPs see the same
+   misses. This gives the reference ratio and its spread.
+2. `PLACEMENT=interleave`: the control. Every page is split the same way, so
+   the slow tier sees the fast tier's access pattern.
+3. `PLACEMENT=tiered`: the realistic case. The graph loads into node 0, then
+   `migratepages` moves bc to CXL and `kernel.numa_balancing=2` promotes the
+   hot pages back, so the slow tier serves the cold accesses. The sysctl is
+   system-wide (traquina's default is 1); `run.sh` restores it on exit.
+   `placement.csv` logs MB per node and promotions every 2 s; the steady
+   state starts after the move (`--from` to start later, once promotion
+   settles).
+
+TOR-MLP stays filtered to CXL in all three. `COUNTER0_OCCUPANCY` measures
+whichever event sits in counter 0, so one run gets one tier's TOR-MLP, which
+is all PACT uses. Event 0x20 fits two core groups (L2MLP, L3-miss MLP) per
+thread with SMT on; the `DATA_RD` group earlier runs recorded would be
+multiplexed to 66%, so it was dropped. `run.sh` refuses to run while a fig2
+`collect.sh` is running (shared uncore, socket 0); `FORCE=1` overrides.
 
 ## Reading the result
 

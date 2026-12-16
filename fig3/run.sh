@@ -1,23 +1,39 @@
 #!/usr/bin/env bash
 # Profile bc-kron for PACT Fig. 3 on traquina (2x Xeon Gold 6530, Emerald
 # Rapids, two CXL Type-3 expanders as CPU-less nodes 2 and 3): per-interval
-# L2MLP, TOR-MLP and the Bandwidth x Latency / 64B approximation, with all
-# workload memory on the slow tier.
+# L2MLP, L3-miss MLP, TOR-MLP and the Bandwidth x Latency / 64B approximation.
 #
-#   ./run.sh                 # slow tier = CXL (node 2)
-#   TIER=numa ./run.sh       # slow tier = remote-socket DDR (node 1)
+#   ./run.sh                          # all memory on the slow tier, CXL (node 2)
+#   TIER=numa ./run.sh                # slow tier = remote-socket DDR (node 1)
+#   PLACEMENT=interleave ./run.sh     # pages interleaved over node 0 and the slow tier
+#   PLACEMENT=tiered ./run.sh         # hot pages in DRAM, cold on CXL (see below)
+#
+# PLACEMENT=tiered (cxl only): bc starts with no memory policy (so the graph
+# loads into node 0), its pages are moved to CXL with migratepages once the
+# load is done, and kernel.numa_balancing=2 (memory tiering) promotes the hot
+# ones back. The sysctl is system-wide: it is restored to its old value on
+# exit. In that mode the kernel only scans pages on lower-tier nodes, so
+# processes in DRAM are not affected. Placement over time -> placement.csv,
+# event times (on perf -I's clock) -> events.txt.
+#
+# TOR-MLP is filtered to the slow tier in every placement, so with interleave
+# or tiered it is the slow tier's own MLP while the core MLPs mix both tiers:
+# that difference is what those runs measure.
 #
 # Knobs (env):
 #   TIER        cxl | numa                                (cxl)
+#   PLACEMENT   bind | interleave | tiered                (bind)
 #   CPUS        workload cores, physical, socket 0        (0-7)
 #   THREADS     OMP threads                               (8)
 #   INTERVAL_MS perf sampling interval; PACT uses 20 ms   (20)
 #   GRAPH       .sg graph   (../workloads/gapbs/graphs/kron.sg: GAP kron, -g27 -k16)
 #   BC_ARGS     bc arguments                              (-i4 -n4)
 #   TIMEOUT     workload timeout                          (30m)
-#   TAG         run directory prefix                      ($TIER)
+#   TAG         run directory prefix                      ($TIER, or $TIER-$PLACEMENT)
+#   FORCE       1: run even if a fig2 collection is running (it shares the
+#               uncore counters and socket 0, so both results would be off)
 #
-# Needs sudo for perf (system-wide uncore).
+# Needs sudo for perf (system-wide uncore) and, with tiered, for the sysctl.
 set -euo pipefail
 # perf prints decimal commas under e.g. pt_PT, which breaks -x, output.
 export LC_ALL=C
@@ -31,12 +47,17 @@ THREADS="${THREADS:-8}"
 INTERVAL_MS="${INTERVAL_MS:-20}"
 BC_ARGS="${BC_ARGS:--i4 -n4}"
 TIMEOUT="${TIMEOUT:-30m}"
-TAG="${TAG:-$TIER}"
+PLACEMENT="${PLACEMENT:-bind}"
+if [[ $PLACEMENT == bind ]]; then TAG="${TAG:-$TIER}"; else TAG="${TAG:-$TIER-$PLACEMENT}"; fi
 OUT="${OUT:-$HERE/runs/$TAG-$(date +%Y%m%d-%H%M%S)}"
 CPU_SOCKET=0
 
 [[ -x $GAPBS_DIR/bc ]] || { echo "no $GAPBS_DIR/bc, run ../setup.sh gapbs" >&2; exit 1; }
 [[ -f $GRAPH ]] || { echo "no graph $GRAPH, run ../setup.sh gapbs" >&2; exit 1; }
+if [[ ${FORCE:-0} != 1 ]] && pgrep -f 'collect\.sh' > /dev/null; then
+	echo "a fig2 collect.sh is running (shared uncore and socket 0); FORCE=1 to run anyway" >&2
+	exit 1
+fi
 
 # --- slow tier ----------------------------------------------------------------
 # TOR umask (incl. umask_ext) selects LLC-miss demand reads to that tier:
@@ -68,6 +89,16 @@ numa)
 *) echo "TIER must be cxl or numa" >&2; exit 1 ;;
 esac
 
+case $PLACEMENT in
+bind) NUMA_ARGS=(--membind="$MEMNODE") ;;
+interleave) NUMA_ARGS=(--interleave="0,$MEMNODE") ;;
+tiered)
+	[[ $TIER == cxl ]] || { echo "PLACEMENT=tiered needs TIER=cxl (a lower memory tier)" >&2; exit 1; }
+	NUMA_ARGS=()
+	;;
+*) echo "PLACEMENT must be bind, interleave or tiered" >&2; exit 1 ;;
+esac
+
 # --- events -------------------------------------------------------------------
 # TOR-MLP, Table 1 / Alg. 1 of the paper, summed over the CPU socket's CHAs:
 #   T1 = TOR_OCCUPANCY (0x36), pinned to counter 0 of each CHA
@@ -77,9 +108,12 @@ esac
 # L2MLP, the paper's [7] (Info_Memory_Latency_Load_L2_MLP, SKX definition):
 #   OFFCORE_REQUESTS_OUTSTANDING.DEMAND_DATA_RD / .CYCLES_WITH_DEMAND_DATA_RD
 #   (umask 0x01, demand loads only).
-# Also recorded: the EMR definition of the same-named Intel metric, DATA_RD /
-#   CYCLES_WITH_DATA_RD (umask 0x08), which adds L2 prefetches.
-# Each T1/T2 pair is a perf group, so both see the same time slices.
+# L3-miss MLP, the global (all-tier) estimator a VM can read:
+#   OFFCORE_REQUESTS_OUTSTANDING.L3_MISS_DEMAND_DATA_RD (umask 0x10) / the same
+#   with cmask=1 (no named CYCLES_WITH_ event on EMR).
+# Each T1/T2 pair is a perf group, so both see the same time slices. Event
+# 0x20 fits two such groups per thread with SMT on; a third (e.g. DATA_RD,
+# umask 0x08, which earlier runs recorded) is multiplexed to 66%.
 EVENTS=(
 	"uncore_cha/event=0x36,umask=$TOR_UMASK,name=tor_occ/"
 	"uncore_cha/event=0x1f,thresh=1,name=tor_cyc/"
@@ -88,7 +122,7 @@ EVENTS=(
 	"$BW_RD"
 	"$BW_WR"
 	"{cpu/event=0x20,umask=0x01,name=oro_demand_rd/,cpu/event=0x20,umask=0x01,cmask=1,name=oro_cyc_demand_rd/}"
-	"{cpu/event=0x20,umask=0x08,name=oro_data_rd/,cpu/event=0x20,umask=0x08,cmask=1,name=oro_cyc_data_rd/}"
+	"{cpu/event=0x20,umask=0x10,name=oro_l3m/,cpu/event=0x20,umask=0x10,cmask=1,name=oro_cyc_l3m/}"
 )
 EV=$(IFS=,; echo "${EVENTS[*]}")
 
@@ -109,6 +143,7 @@ mkdir -p "$OUT"
 	echo "host        $(hostname) $(uname -r)"
 	echo "cpu         $(lscpu | sed -n 's/^Model name: *//p')"
 	echo "tier        $TIER"
+	echo "placement   $PLACEMENT"
 	echo "memnode     $MEMNODE"
 	echo "cpus        $CPUS"
 	echo "perf_cpus   $PERF_CPUS"
@@ -128,11 +163,51 @@ mkdir -p "$OUT"
 	numactl -H
 } > "$OUT/meta.txt"
 
-# Snapshot placement once the graph is loaded: everything should be on MEMNODE.
+# perf -I's t is seconds since perf started; events are logged on that clock.
+T0=$(date +%s.%N)
+now() { awk -v t0="$T0" -v t="$(date +%s.%N)" 'BEGIN { printf "%.3f", t - t0 }'; }
+: > "$OUT/events.txt"
+
+if [[ $PLACEMENT == tiered ]]; then
+	NB_OLD=$(cat /proc/sys/kernel/numa_balancing)
+	restore_nb() { sudo sysctl -q -w kernel.numa_balancing="$NB_OLD"; }
+	trap restore_nb EXIT
+	echo "numa_balancing $NB_OLD -> 2 (restored on exit)"
+	sudo sysctl -q -w kernel.numa_balancing=2
+fi
+
+# Placement watcher: once bc's graph is loaded, a numastat snapshot (with
+# bind, everything should be on MEMNODE); with tiered, the move to CXL; then
+# every 2 s the MB per node and the promotions so far (placement.csv).
 (
-	sleep 30
-	pid=$(pgrep -n -x bc || true)
-	[[ -n $pid ]] && numastat -p "$pid" > "$OUT/numastat.txt" 2>&1
+	pid=""
+	for _ in $(seq 600); do
+		# The workload by its full path ("bc" alone would also match the calculator).
+		pid=$(pgrep -n -u "$USER" -f "^$GAPBS_DIR/bc -f" || true)
+		[[ -n $pid ]] && break
+		sleep 0.1
+	done
+	[[ -n $pid ]] || exit 0
+	until grep -q '^Read Time:' "$OUT/bc.log" 2> /dev/null; do
+		test -d "/proc/$pid" || exit 0
+		sleep 0.2
+	done
+	echo "$(now) loaded" >> "$OUT/events.txt"
+	numastat -p "$pid" > "$OUT/numastat.txt" 2>&1
+	if [[ $PLACEMENT == tiered ]]; then
+		echo "$(now) migrate_start" >> "$OUT/events.txt"
+		migratepages "$pid" 0 "$MEMNODE"
+		echo "$(now) migrate_end" >> "$OUT/events.txt"
+		numastat -p "$pid" > "$OUT/numastat-migrated.txt" 2>&1
+	fi
+	echo "t,node0_mb,node${MEMNODE}_mb,pgpromote_success" > "$OUT/placement.csv"
+	while test -d "/proc/$pid"; do
+		# numastat -p's "Total" row: one column per node (node N is field N+2).
+		row=$(numastat -p "$pid" 2> /dev/null | awk -v f="$((MEMNODE + 2))" '/^Total/ { print $2 "," $f }')
+		promo=$(awk '/^pgpromote_success/ { print $2 }' /proc/vmstat)
+		[[ -n $row ]] && echo "$(now),$row,$promo" >> "$OUT/placement.csv"
+		sleep 2
+	done
 ) &
 
 echo "profiling bc-kron, slow tier $TIER (node $MEMNODE) -> $OUT"
@@ -141,7 +216,7 @@ echo "profiling bc-kron, slow tier $TIER (node $MEMNODE) -> $OUT"
 # shellcheck disable=SC2086
 sudo LC_ALL=C perf stat -C "$PERF_CPUS" --per-socket -I "$INTERVAL_MS" -x, -o "$OUT/perf.csv" -e "$EV" -- \
 	sudo -u "$USER" env OMP_NUM_THREADS="$THREADS" OMP_PROC_BIND=true OMP_PLACES=cores \
-	timeout "$TIMEOUT" numactl --physcpubind="$CPUS" --membind="$MEMNODE" \
+	timeout "$TIMEOUT" numactl --physcpubind="$CPUS" "${NUMA_ARGS[@]}" \
 	"$GAPBS_DIR/bc" -f "$GRAPH" $BC_ARGS 2>&1 | tee "$OUT/bc.log"
 
 wait
