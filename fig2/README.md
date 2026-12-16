@@ -15,7 +15,7 @@ unpublished. The scripts here run our own workload set on traquina instead.
 |---|---|
 | `collect.sh` | run workloads x tiers under perf stat -> `results/<tag>/raw/` |
 | `aggregate.py` | raw perf files -> `results/<tag>/models.csv` (PACT's columns) |
-| `fig2.py` | Figure 2 + per-tier k, Pearson r and spread (p90/p10 of stalls/x), for LLC-miss, LLC-miss/L2MLP (PACT's MLP) and, when `models.csv` has `l3m_mlp`, LLC-miss/L3MLP (open diamonds, dashed fits) |
+| `fig2.py` | Figure 2 + per-tier k, Pearson r and spread (p90/p10 of stalls/x), for LLC-miss, LLC-miss/L2MLP (PACT's MLP) and, when `models.csv` has `l3m_mlp`, LLC-miss/L3MLP (squares in their own colors, dashed fits) |
 | `pact-modeling/` | PACT's own Fig. 2 code and data (unmodified, MIT) |
 
 `fig2.py` on PACT's data gives the paper's numbers exactly (k = 238.0 /

@@ -9,7 +9,7 @@ l3_miss_i, (l3_miss/mlp)_i, where MLP is PACT's L2MLP (demand data reads
 outstanding at L2, L3 hits included); optionally l3m_mlp_i (L3-miss MLP,
 written by aggregate.py, not in PACT's files). Panels (a)-(c): LLC-stalls
 against LLC-misses (gray), LLC-misses/L2MLP (filled triangles) and, with
-l3m_mlp_i, LLC-misses/L3MLP (open diamonds), one point per workload. Panel
+l3m_mlp_i, LLC-misses/L3MLP (squares, own colors), one point per workload. Panel
 (d): the per-tier fits LLC-stalls = k * LLC-misses/MLP through the origin
 (least squares, as PACT's gnuplot `fit f(x) = a*x`): solid for L2MLP, dashed
 for L3MLP. Prints, per tier and predictor, k, Pearson r and the spread of
@@ -22,6 +22,7 @@ import math
 from pathlib import Path
 
 COLORS = ("#e8312f", "#4b4bff", "#22c022")  # paper: red, blue, green
+COLORS3 = ("#ff9a1f", "#a040d0", "#00a5a5")  # L3MLP: orange, purple, teal
 
 
 def read(path):
@@ -108,14 +109,14 @@ def main():
 
     fig, axes = plt.subplots(1, len(tiers) + 1, figsize=(3.0 * (len(tiers) + 1), 2.8),
                              constrained_layout=True)
-    for ax, (t, k, stall, miss, pac, k3, pac3), label, color in zip(axes, fits, labels, COLORS):
+    for ax, (t, k, stall, miss, pac, k3, pac3), label, color, color3 in zip(axes, fits, labels, COLORS, COLORS3):
         ax.scatter([x / 1e10 for x in miss], [y / 1e12 for y in stall], s=14, color="0.65",
                    label="LLC-miss")
         ax.scatter([x / 1e10 for x in pac], [y / 1e12 for y in stall], s=16, marker="^",
                    color=color, label="LLC-miss/L2MLP")
         if pac3:
-            ax.scatter([x / 1e10 for x in pac3], [y / 1e12 for y in stall], s=18, marker="D",
-                       facecolors="none", edgecolors=color, linewidths=0.9, label="LLC-miss/L3MLP")
+            ax.scatter([x / 1e10 for x in pac3], [y / 1e12 for y in stall], s=18, marker="s",
+                       color=color3, label="LLC-miss/L3MLP")
         ax.set_xlim(left=0)
         ax.set_ylim(bottom=0)
         ax.set_title(f"[{'abc'[t - 1]}] {label}")
@@ -123,16 +124,16 @@ def main():
     axes[0].set_ylabel("LLC-Stalls (x$10^{12}$)")
     have3 = any(f[6] for f in fits)
     fig.supxlabel("Metrics: LLC-miss (●), PAC = LLC-miss/L2MLP (▲)"
-                  + (", LLC-miss/L3MLP (◇)" if have3 else "") + " (x$10^{10}$)", fontsize=9)
+                  + (", LLC-miss/L3MLP (■)" if have3 else "") + " (x$10^{10}$)", fontsize=9)
 
     ax = axes[-1]
     xmax = max(max((x for x in xs if not math.isnan(x)), default=0)
                for f in fits for xs in (f[4], f[6] or [])) / 1e10
-    for (t, k, _, _, _, k3, _), label, color in zip(fits, labels, COLORS):
+    for (t, k, _, _, _, k3, _), label, color, color3 in zip(fits, labels, COLORS, COLORS3):
         ax.plot([0, xmax], [0, k * xmax * 1e10 / 1e12], color=color, lw=2,
                 label=f"{label} L2MLP: y={k:.1f}x")
         if k3 is not None:
-            ax.plot([0, xmax], [0, k3 * xmax * 1e10 / 1e12], color=color, lw=1.5, ls="--",
+            ax.plot([0, xmax], [0, k3 * xmax * 1e10 / 1e12], color=color3, lw=2, ls="--",
                     label=f"{label} L3MLP: y={k3:.1f}x")
     ax.set_xlim(0, xmax)
     ax.set_ylim(bottom=0)
