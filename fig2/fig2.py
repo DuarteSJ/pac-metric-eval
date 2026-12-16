@@ -5,11 +5,16 @@
   python3 fig2.py pact-modeling/skx/dat/r-l3_stall_skx.csv   # paper's data
 
 Input columns (PACT's format, tier i = 1, 2, 3): workload, l3_stall_i,
-l3_miss_i, (l3_miss/mlp)_i. Panels (a)-(c): LLC-stalls against LLC-misses
-(gray) and LLC-misses/MLP (color), one point per workload. Panel (d): the
-per-tier fit LLC-stalls = k * LLC-misses/MLP through the origin (least
-squares, as PACT's gnuplot `fit f(x) = a*x`). Prints k and Pearson r of both
-predictors per tier.
+l3_miss_i, (l3_miss/mlp)_i, where MLP is PACT's L2MLP (demand data reads
+outstanding at L2, L3 hits included); optionally l3m_mlp_i (L3-miss MLP,
+written by aggregate.py, not in PACT's files). Panels (a)-(c): LLC-stalls
+against LLC-misses (gray), LLC-misses/L2MLP (filled triangles) and, with
+l3m_mlp_i, LLC-misses/L3MLP (open diamonds), one point per workload. Panel
+(d): the per-tier fits LLC-stalls = k * LLC-misses/MLP through the origin
+(least squares, as PACT's gnuplot `fit f(x) = a*x`): solid for L2MLP, dashed
+for L3MLP. Prints, per tier and predictor, k, Pearson r and the spread of
+stalls/x across workloads (p90/p10: lower means one k fits workloads better;
+unlike r and k, not dominated by the largest workloads).
 """
 import argparse
 import csv
@@ -55,6 +60,19 @@ def fit_origin(xs, ys):
     return sum(x * y for x, y in p) / sxx if sxx else math.nan
 
 
+def spread(xs, ys):
+    """p90/p10 of y/x over the workloads (x > 0)."""
+    q = sorted(y / x for x, y in zip(xs, ys) if x > 0 and not (math.isnan(x) or math.isnan(y)))
+    if len(q) < 3:
+        return math.nan
+    p10, p90 = q[round(0.1 * (len(q) - 1))], q[round(0.9 * (len(q) - 1))]
+    return p90 / p10 if p10 > 0 else math.nan
+
+
+def stats(name, xs, stall):
+    return f"{name} k = {fit_origin(xs, stall):7.1f}  r = {pearson(xs, stall):.3f}  spread = {spread(xs, stall):4.1f}x"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("csv", type=Path)
@@ -71,9 +89,17 @@ def main():
         miss = col(rows, f"l3_miss_{t}")
         pac = col(rows, f"(l3_miss/mlp)_{t}")
         k = fit_origin(pac, stall)
-        fits.append((t, k, stall, miss, pac))
-        lines.append(f"  tier {t} ({labels[i]}): k = {k:.1f}   r(stall, miss) = {pearson(miss, stall):.3f}"
-                     f"   r(stall, miss/mlp) = {pearson(pac, stall):.3f}")
+        if f"l3m_mlp_{t}" in rows[0]:
+            pac3 = [m / p if p > 0 else math.nan for m, p in zip(miss, col(rows, f"l3m_mlp_{t}"))]
+            k3 = fit_origin(pac3, stall)
+        else:
+            pac3, k3 = None, None
+        fits.append((t, k, stall, miss, pac, k3, pac3))
+        lines.append(f"  tier {t} ({labels[i]}):")
+        lines.append("    " + stats("miss       ", miss, stall))
+        lines.append("    " + stats("miss/L2MLP ", pac, stall))
+        if pac3:
+            lines.append("    " + stats("miss/L3MLP ", pac3, stall))
     print("\n".join(lines))
 
     import matplotlib
@@ -82,22 +108,32 @@ def main():
 
     fig, axes = plt.subplots(1, len(tiers) + 1, figsize=(3.0 * (len(tiers) + 1), 2.8),
                              constrained_layout=True)
-    for ax, (t, k, stall, miss, pac), label, color in zip(axes, fits, labels, COLORS):
+    for ax, (t, k, stall, miss, pac, k3, pac3), label, color in zip(axes, fits, labels, COLORS):
         ax.scatter([x / 1e10 for x in miss], [y / 1e12 for y in stall], s=14, color="0.65",
                    label="LLC-miss")
         ax.scatter([x / 1e10 for x in pac], [y / 1e12 for y in stall], s=16, marker="^",
-                   color=color, label="LLC-miss/MLP")
+                   color=color, label="LLC-miss/L2MLP")
+        if pac3:
+            ax.scatter([x / 1e10 for x in pac3], [y / 1e12 for y in stall], s=18, marker="D",
+                       facecolors="none", edgecolors=color, linewidths=0.9, label="LLC-miss/L3MLP")
         ax.set_xlim(left=0)
         ax.set_ylim(bottom=0)
         ax.set_title(f"[{'abc'[t - 1]}] {label}")
         ax.legend(loc="lower right", frameon=False, fontsize=7)
     axes[0].set_ylabel("LLC-Stalls (x$10^{12}$)")
-    fig.supxlabel("Metrics: LLC-miss (●) and PAC = LLC-miss/MLP (▲) (x$10^{10}$)", fontsize=9)
+    have3 = any(f[6] for f in fits)
+    fig.supxlabel("Metrics: LLC-miss (●), PAC = LLC-miss/L2MLP (▲)"
+                  + (", LLC-miss/L3MLP (◇)" if have3 else "") + " (x$10^{10}$)", fontsize=9)
 
     ax = axes[-1]
-    xmax = max(max((x for x in pac if not math.isnan(x)), default=0) for *_, pac in fits) / 1e10
-    for (t, k, *_), label, color in zip(fits, labels, COLORS):
-        ax.plot([0, xmax], [0, k * xmax * 1e10 / 1e12], color=color, lw=2, label=f"{label}: y={k:.1f}x")
+    xmax = max(max((x for x in xs if not math.isnan(x)), default=0)
+               for f in fits for xs in (f[4], f[6] or [])) / 1e10
+    for (t, k, _, _, _, k3, _), label, color in zip(fits, labels, COLORS):
+        ax.plot([0, xmax], [0, k * xmax * 1e10 / 1e12], color=color, lw=2,
+                label=f"{label} L2MLP: y={k:.1f}x")
+        if k3 is not None:
+            ax.plot([0, xmax], [0, k3 * xmax * 1e10 / 1e12], color=color, lw=1.5, ls="--",
+                    label=f"{label} L3MLP: y={k3:.1f}x")
     ax.set_xlim(0, xmax)
     ax.set_ylim(bottom=0)
     ax.set_title("[d] PAC Models")
