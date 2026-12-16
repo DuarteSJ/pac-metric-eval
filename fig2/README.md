@@ -103,7 +103,18 @@ DRY=1 ./collect.sh all            # check the commands
 QUICK=1 ./collect.sh all          # ~3-4 h, lighter inputs: results/quick-<date>/
 ./collect.sh all                  # ~12-14 h: results/<date>/raw, then models.csv
 python3 fig2.py results/<date>/models.csv
+python3 fig2.py results/<date>/models.csv --per-ki        # per thousand instructions
+python3 fig2.py results/<date>/models.csv --per-ki --log  # and log axes
 ```
+
+The default plot is PACT's: whole-run totals, linear axes. There, a point's
+position and its weight in the fit are set by run length as much as by
+memory-boundness, and a few long, memory-heavy workloads (xsbench, GAPBS)
+squeeze the rest onto the origin. `--per-ki` divides every count by
+instructions/1000: each workload's own k is unchanged, but the fit weights
+workloads by intensity, not length (needs `instructions_i`, so not on PACT's
+files). `--log` makes every workload visible; a point's offset from its line
+is how far its own k is off. Outputs are `fig2[-perki][-log].png`.
 
 `collect.sh check` runs a single-threaded pointer chase (512 MiB) on every
 tier under the same perf command as the real runs. It fails if:
