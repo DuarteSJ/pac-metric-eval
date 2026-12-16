@@ -22,7 +22,7 @@ import math
 from pathlib import Path
 
 COLORS = ("#e8312f", "#4b4bff", "#22c022")  # paper: red, blue, green
-COLORS3 = ("#ff9a1f", "#a040d0", "#00a5a5")  # L3MLP: orange, purple, teal
+COLORS3 = ("#000000", "#ff8c00", "#e000e0")  # L3MLP: black, orange, magenta (contrast with each tier's L2MLP color)
 
 
 def read(path):
